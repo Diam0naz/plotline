@@ -56,17 +56,18 @@ test('full flow: submit, verify, issue, sell, pay, retire, reconcile', async () 
   const { reg, verifier } = await setup();
   const farmer = await makeFarmer();
   await approved(reg, verifier, farmer, { polygon: square(9.9, 8.9, 300), trees: 6000, sample: 60, alive: 51 });
-  // 5,100 verified tree-years x 18 kg / 1000 = 91.8, rounded down to 91 tCO2e credits;
-  // the current methodology withholds 10% as buffer.
-  assert.equal(reg.reconcile().unitsIssued, 91);
-  assert.equal(reg.reconcile().unitsBuffered, 9);
-  assert.equal(reg.available(), 82);
+  // Default is now the measured-biomass methodology: 5,100 living trees of gmelina
+  // (8 cm / 5 m) → ~17.44 kg CO2e/tree net × 0.85 conservativeness → 75 tCO2e credits;
+  // this methodology withholds 15% as buffer.
+  assert.equal(reg.reconcile().unitsIssued, 75);
+  assert.equal(reg.reconcile().unitsBuffered, 11);
+  assert.equal(reg.available(), 64);
   const r = reg.placeOrder({ buyer: 'Acme Ltd', units: 50, key: 'k1' });
   assert.equal(r.ok, true);
   assert.equal(r.order.totalKobo, 50 * 1_200_000);
   const rec = reg.reconcile();
   assert.equal(rec.balanced, true);
-  assert.equal(rec.unitsAvailable, 32);
+  assert.equal(rec.unitsAvailable, 14);
   assert.equal(rec.unitsBalanced, true);
   assert.equal(rec.serialsContiguous, true);
   const v = reg.farmerView(farmer.fp);
