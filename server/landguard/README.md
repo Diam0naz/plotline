@@ -10,7 +10,8 @@ Scaffolding for the Land Security direction described in
 |------|-------|
 | `parcel.mjs` | **done (core)** — Parcel model, boundary validation, stable id. Survey‑plan (Minna→WGS84) import is a deliberate stub. |
 | `changewatch.mjs` | **done (core)** — change-signal evaluation + alert decision (NDVI/NDBI/SAR/new-building, cloud-aware, ground-check gated). The Earth Engine fetch is injected, so this is the pure, testable core; the EE script that produces the observation is still to build. |
-| `*.test.mjs` | tests for the implemented parts (parcel: 5, changewatch: 8) |
+| `evidence.mjs` | **done** — per-parcel tamper-evident hash-chained log (baseline → observation → alert → ground-check), with the field-verdict dataset (`labelledAlerts`) and optional JSONL persistence. |
+| `*.test.mjs` | tests for the implemented parts (parcel: 5, changewatch: 8, evidence: 7) |
 
 Everything else below is planned, not built.
 
@@ -20,7 +21,7 @@ Everything else below is planned, not built.
 2. **Change detection** → `changewatch.mjs` *(decision logic done)*. `evaluateChange(observation)` turns a parsed S1+S2 observation (NDVI drop, NDBI rise, SAR change, new-building count, cloud fraction) into signals + a severity + a ground-check-gated alert; `watchParcel(parcel, fetchObservation)` injects the fetch. **Still to build:** the Earth Engine script that produces the `observation` for a parcel's boundary + window (needs network + EE auth).
 3. **Alert PDF** → `alert-pdf.mjs` — before/after imagery, change polygons, the parcel's ledger hash.
 4. **WhatsApp hook** → `notify.mjs` — stub first (log the payload), then a provider.
-5. **Ground‑verification flow** → app side + `evidence.mjs` — link a field agent's geotagged photos to an alert in the hash‑chained evidence log.
+5. **Ground‑verification flow** → `evidence.mjs` *(log done)* + app side. The log links a field agent's geotagged photos + verdict to an alert; **still to build:** the PWA capture flow that produces those photos and calls `recordGroundCheck`.
 6. **Farm Verify** → `farmverify.mjs` — forest‑loss‑since‑2020‑12‑31 check on a plot polygon → per‑plot pass/flag.
 
 ## Design rules
