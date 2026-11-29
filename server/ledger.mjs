@@ -59,12 +59,16 @@ export class Ledger {
   }
 
   // Publishing the same root twice returns the original entry, so retries are safe.
-  add(root, count, now = new Date()) {
+  // `meta` (e.g. the signing-key fingerprint and its signature) is stored alongside
+  // the entry but is NOT part of entryHash, so the chain format stays stable and old
+  // ledgers keep verifying; verifyChain ignores these extra fields.
+  add(root, count, now = new Date(), meta = null) {
     const existing = this.find(root);
     if (existing) return { entry: existing, created: false };
     const h = this.head();
     const e = { seq: h.seq + 1, ts: now.toISOString(), root, count, prev: h.hash };
     e.hash = entryHash(e);
+    if (meta) Object.assign(e, meta);
     appendFileSync(this.file, JSON.stringify(e) + '\n');
     this.entries.push(e);
     this.byRoot.set(root, e);

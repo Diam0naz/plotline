@@ -18,7 +18,7 @@ import { classifyScoutPhotos, normalizeImages, classifyConfigured, CLASSIFY_MAX_
 import { publishHead } from './anchor-publish.mjs';
 import { Accounts, LOGIN_FAILED, entryMap, Sessions, cookieOriginOk, clearSessionCookie, parseCookies, sameOrigin, sessionCookie, sessionToken, verifyPassword } from './auth.mjs';
 import { createCache } from './cache.mjs';
-import { fingerprint } from '../core.js';
+import { fingerprint, hashBody, verifySig } from '../core.js';
 
 const cleanStr = (v, lo, hi) => String(v ?? '').trim().slice(0, hi);
 
@@ -263,18 +263,25 @@ export function createApp({ dataDir = join(ROOT, 'data'), now = () => new Date()
     }
 
     if (path === '/api/anchor' && req.method === 'POST') {
-      // Optional API-key authentication. If ANCHOR_API_KEY is set in the environment,
-      // every write to /api/anchor must supply it as `Authorization: Bearer <key>`.
-      // This allows the operator to issue scoped keys to farmer apps without exposing
-      // the full admin token.  Without ANCHOR_API_KEY the endpoint remains open (but
-      // still rate-limited) for backward compatibility during development.
+      // Writing to the public anchor ledger is hardened two ways (ROADMAP Phase 1):
+      //   1. a shared operator key GATES who may write, as `Authorization: Bearer <key>`,
+      //      so the operator can issue a ledger key to farmer apps without exposing the
+      //      full admin token; and
+      //   2. a device SIGNATURE over {root,count} attributes each entry to the identity
+      //      key that sealed the batch — no extra secret beyond the key the farmer holds.
+      // Secure by default: with no ANCHOR_API_KEY the endpoint is CLOSED, unless
+      // ANCHOR_ALLOW_OPEN is set to run it fully open (no key, no signature) for local
+      // development. Reads stay public and unauthenticated throughout.
       const anchorKey = process.env.ANCHOR_API_KEY;
+      const allowOpen = /^(1|true|yes|on)$/i.test(process.env.ANCHOR_ALLOW_OPEN || '');
       if (anchorKey) {
         const h = String(req.headers.authorization || '');
         const given = Buffer.from(h.startsWith('Bearer ') ? h.slice(7) : '');
         const want = Buffer.from(anchorKey);
         const valid = given.length === want.length && timingSafeEqual(given, want);
         if (!valid) return send(res, 401, { error: 'anchor API key required' });
+      } else if (!allowOpen) {
+        return send(res, 503, { error: 'anchor writes are disabled: the operator has not configured a ledger key' });
       }
       if (limited(clientIp(req))) return send(res, 429, { error: 'too many requests, try again shortly' });
       let data;
@@ -285,7 +292,23 @@ export function createApp({ dataDir = join(ROOT, 'data'), now = () => new Date()
       }
       if (!data || typeof data.root !== 'string' || !HEX64.test(data.root)) return send(res, 400, { error: 'root must be 64 lowercase hex characters' });
       if (!Number.isInteger(data.count) || data.count < 1 || data.count > 100000) return send(res, 400, { error: 'count must be an integer from 1 to 100000' });
-      const { entry, created } = ledger.add(data.root, data.count, now());
+      // In hardened mode (a key is configured) the write must also carry a device
+      // signature; open development mode skips it so a bare {root,count} still works.
+      let by = null;
+      if (anchorKey) {
+        if (!data.pub || typeof data.pub !== 'object' || typeof data.sig !== 'string') {
+          return send(res, 400, { error: 'signed write required: send the device pub (JWK) and sig over {root,count}' });
+        }
+        const digest = await hashBody({ root: data.root, count: data.count });
+        if (!(await verifySig(digest, data.sig, data.pub))) {
+          return send(res, 401, { error: 'signature does not match root/count' });
+        }
+        by = await fingerprint(data.pub);
+      }
+      // Attribution rides alongside the entry but OUTSIDE its hash, so the chain format
+      // and every existing ledger stay backward-compatible and still verify.
+      const meta = by ? { by, pub: data.pub, sig: data.sig } : null;
+      const { entry, created } = ledger.add(data.root, data.count, now(), meta);
       return send(res, created ? 201 : 200, entry);
     }
 
@@ -1090,5 +1113,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(process.env.ADMIN_PASSWORD
       ? "Console: sign in as 'admin' with the password from ADMIN_PASSWORD."
       : "Console: sign in as 'admin' with the operator token above as the password (or set ADMIN_PASSWORD).");
+    const allowOpen = /^(1|true|yes|on)$/i.test(process.env.ANCHOR_ALLOW_OPEN || '');
+    if (process.env.ANCHOR_API_KEY) {
+      console.log('Anchor writes: hardened — ANCHOR_API_KEY required, plus a device signature over each batch root.');
+    } else if (allowOpen) {
+      console.log('⚠ Anchor writes: OPEN (ANCHOR_ALLOW_OPEN) — no key, no signature. For local development only; set ANCHOR_API_KEY before deploying.');
+    } else {
+      console.log('⚠ Anchor writes: DISABLED — set ANCHOR_API_KEY to accept batch roots, or ANCHOR_ALLOW_OPEN=1 for open local development.');
+    }
   });
 }

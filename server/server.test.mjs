@@ -4,10 +4,18 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Ledger, verifyChain, entryHash, ZERO } from './ledger.mjs';
-import { createApp } from './server.mjs';
+import { generateKeys, signBody } from '../core.js';
+
+// Anchor writes are closed by default; run the HTTP suite in open development mode
+// (no key, no signature) except where a test configures a key to exercise hardening.
+process.env.ANCHOR_ALLOW_OPEN = '1';
+const { createApp } = await import('./server.mjs');
 
 const root = (n) => n.toString(16).padStart(64, '0');
 const tmp = () => mkdtempSync(join(tmpdir(), 'plotline-'));
+const keys = await generateKeys();
+// A body signed by the device key, as the hardened endpoint requires.
+const signed = async (root, count) => ({ root, count, pub: keys.pub, sig: (await signBody({ root, count }, keys.priv)).sig });
 
 test('ledger entries chain together and verify', () => {
   const l = new Ledger(join(tmp(), 'l.jsonl'));
@@ -134,22 +142,50 @@ test('static files: app is served, server code and data are not', async () => {
   });
 });
 
-test('API: ANCHOR_API_KEY turns the open endpoint into a keyed one, reads stay public', async (t) => {
+test('API: ANCHOR_API_KEY makes writes require a key AND a device signature; reads stay public', async (t) => {
   const prev = process.env.ANCHOR_API_KEY;
   t.after(() => { if (prev === undefined) delete process.env.ANCHOR_API_KEY; else process.env.ANCHOR_API_KEY = prev; });
+  const write = (base, body, key) => fetch(base + '/api/anchor', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(key ? { authorization: 'Bearer ' + key } : {}) },
+    body: JSON.stringify(body),
+  });
   await withServer(async (base) => {
-    // No key configured: the endpoint stays open for development.
-    const open = await fetch(base + '/api/anchor', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ root: root(50), count: 1 }) });
-    assert.equal(open.status, 201);
+    // No key configured (ANCHOR_ALLOW_OPEN is set for this suite): open development mode,
+    // a bare {root,count} with no signature is accepted.
+    assert.equal((await write(base, { root: root(50), count: 1 })).status, 201);
 
     process.env.ANCHOR_API_KEY = 'ledger-key-1';
-    const noKey = await fetch(base + '/api/anchor', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ root: root(51), count: 1 }) });
-    assert.equal(noKey.status, 401);
-    const wrong = await fetch(base + '/api/anchor', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer nope' }, body: JSON.stringify({ root: root(51), count: 1 }) });
-    assert.equal(wrong.status, 401);
-    const good = await fetch(base + '/api/anchor', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ledger-key-1' }, body: JSON.stringify({ root: root(51), count: 1 }) });
-    assert.equal(good.status, 201);
+    // The shared key gates access first...
+    assert.equal((await write(base, await signed(root(51), 1))).status, 401, 'no key');
+    assert.equal((await write(base, await signed(root(51), 1), 'nope')).status, 401, 'wrong key');
+    // ...then a device signature is required and must match the root/count.
+    assert.equal((await write(base, { root: root(51), count: 1 }, 'ledger-key-1')).status, 400, 'key but unsigned');
+    assert.equal((await write(base, { ...(await signed(root(51), 1)), sig: (await signed(root(99), 1)).sig }, 'ledger-key-1')).status, 401, 'signature over the wrong root');
+    const good = await write(base, await signed(root(51), 1), 'ledger-key-1');
+    assert.equal(good.status, 201, 'key + valid signature');
+    // The entry is attributed to the signing key (fingerprint stored alongside the hash).
+    const entry = await good.json();
+    assert.match(entry.by, /^[0-9a-f]{16}$/);
+
     // Lookups of what was anchored stay public without a key.
     assert.equal((await fetch(`${base}/api/anchor/${root(51)}`)).status, 200);
+  });
+});
+
+test('API: anchor writes are CLOSED by default when no key and no open flag are set', async (t) => {
+  const prevKey = process.env.ANCHOR_API_KEY;
+  const prevOpen = process.env.ANCHOR_ALLOW_OPEN;
+  delete process.env.ANCHOR_API_KEY;
+  delete process.env.ANCHOR_ALLOW_OPEN;
+  t.after(() => {
+    if (prevKey === undefined) delete process.env.ANCHOR_API_KEY; else process.env.ANCHOR_API_KEY = prevKey;
+    if (prevOpen === undefined) delete process.env.ANCHOR_ALLOW_OPEN; else process.env.ANCHOR_ALLOW_OPEN = prevOpen;
+  });
+  await withServer(async (base) => {
+    const r = await fetch(base + '/api/anchor', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ root: root(60), count: 1 }) });
+    assert.equal(r.status, 503);
+    // Reads remain public even when writes are disabled.
+    assert.equal((await fetch(`${base}/api/anchor/verify`)).status, 200);
   });
 });

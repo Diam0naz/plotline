@@ -1340,10 +1340,13 @@ async function publishBatches() {
       // When the operator requires a ledger key (ANCHOR_API_KEY on the server), the farmer
       // keeps one on the device and sends it here; without a key the open endpoint still works.
       const anchorKey = (stateAnchorKey() || '').trim();
+      // Sign the batch fingerprint with the device key so the ledger can attribute the
+      // entry to this identity. The hardened endpoint requires it; an open one ignores it.
+      const { sig } = await C.signBody({ root: b.root, count: b.count }, S.keys.priv);
       const res = await fetch('api/anchor', {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...(anchorKey ? { authorization: 'Bearer ' + anchorKey } : {}) },
-        body: JSON.stringify({ root: b.root, count: b.count }),
+        body: JSON.stringify({ root: b.root, count: b.count, pub: S.keys.pub, sig }),
       });
       if (!res.ok) throw new Error('ledger refused the batch');
       const e = await res.json();
