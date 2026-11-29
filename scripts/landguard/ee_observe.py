@@ -175,15 +175,36 @@ def post_watch(base_url, parcel_id, token, obs, timeout=30):
 
 # ---- CLI --------------------------------------------------------------------
 
+def normalize_boundary(raw):
+    """Accept a boundary as [{lat,lon}] (what the server emits), as GeoJSON [lon,lat]
+    pairs, or as a GeoJSON geometry/Feature — and return [{lat,lon}]. A repeated
+    closing vertex is dropped."""
+    if isinstance(raw, dict):  # a GeoJSON Feature or geometry
+        geom = raw.get("geometry", raw)
+        coords = geom.get("coordinates") if isinstance(geom, dict) else None
+        if coords:
+            raw = coords[0]  # outer ring of a Polygon
+    pts = []
+    for p in (raw or []):
+        if isinstance(p, dict):
+            pts.append({"lat": float(p["lat"]), "lon": float(p["lon"])})
+        elif isinstance(p, (list, tuple)) and len(p) >= 2:
+            pts.append({"lon": float(p[0]), "lat": float(p[1])})  # GeoJSON is [lon, lat]
+    if len(pts) >= 2 and pts[0] == pts[-1]:
+        pts = pts[:-1]
+    return pts
+
+
 def _parcel_from_doc(doc):
-    """Accept the /api/landguard/parcel/:id response, or a bare parcel/boundary.
-    Returns (boundary, baseline_buildings, parcel_id)."""
+    """Accept the /api/landguard/parcel/:id response, a bare parcel, a boundary list,
+    or a GeoJSON geometry/Feature. Returns (boundary, baseline_buildings, parcel_id)."""
     parcel = doc.get("parcel", doc) if isinstance(doc, dict) else doc
     if isinstance(parcel, list):
-        return parcel, 0, None
-    boundary = parcel.get("boundary")
-    baseline_buildings = (parcel.get("baseline") or {}).get("buildingsNow", 0)
-    return boundary, baseline_buildings, parcel.get("id")
+        return normalize_boundary(parcel), 0, None
+    raw = parcel.get("boundary", parcel) if isinstance(parcel, dict) else parcel
+    baseline_buildings = (parcel.get("baseline") or {}).get("buildingsNow", 0) if isinstance(parcel, dict) else 0
+    pid = parcel.get("id") if isinstance(parcel, dict) else None
+    return normalize_boundary(raw), baseline_buildings, pid
 
 
 def _self_test():
@@ -201,6 +222,12 @@ def _self_test():
     # empty windows (no imagery) must not crash or fabricate signals
     empty = assemble_observation({}, baseline_buildings=0)
     assert validate_observation(empty) == [] and "ndvi" not in empty and empty["newBuildings"] == 0
+    # boundary normalisation accepts {lat,lon}, GeoJSON [lon,lat], and a closed ring
+    geojson_ring = [[8.5, 9.0], [8.6, 9.0], [8.6, 9.1], [8.5, 9.0]]
+    norm = normalize_boundary(geojson_ring)
+    assert norm == [{"lon": 8.5, "lat": 9.0}, {"lon": 8.6, "lat": 9.0}, {"lon": 8.6, "lat": 9.1}], norm
+    assert normalize_boundary([{"lat": 1.0, "lon": 2.0}, {"lat": 1.0, "lon": 3.0}, {"lat": 2.0, "lon": 3.0}]) == \
+        [{"lat": 1.0, "lon": 2.0}, {"lat": 1.0, "lon": 3.0}, {"lat": 2.0, "lon": 3.0}]
     print(json.dumps(obs, indent=2))
     print("self-test OK", file=sys.stderr)
 
@@ -214,7 +241,7 @@ def main():
                     help="building count recorded at onboarding (else taken from the parcel's baseline)")
     ap.add_argument("--project", help="Earth Engine project id (else GEE_PROJECT_ID)")
     ap.add_argument("--min-confidence", type=float, default=0.70, help="Open Buildings confidence threshold")
-    ap.add_argument("--max-cloud-prob", type=int, default=40, help="s2cloudless probability (%) above which a pixel is masked")
+    ap.add_argument("--max-cloud-prob", type=int, default=40, help="s2cloudless probability (%%) above which a pixel is masked")
     ap.add_argument("--observation-file", help="post/print an existing observation JSON instead of computing one")
     ap.add_argument("--post", metavar="BASE_URL", help="POST the observation to BASE_URL/api/landguard/parcel/<id>/watch")
     ap.add_argument("--parcel-id", help="parcel id for --post (else taken from the --parcel/--observation file)")
