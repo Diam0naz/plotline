@@ -21,6 +21,8 @@ import { createCache } from './cache.mjs';
 import { EvidenceLog } from './landguard/evidence.mjs';
 import { makeParcel } from './landguard/parcel.mjs';
 import { evaluateChange } from './landguard/changewatch.mjs';
+import { sendAlert } from './landguard/notify.mjs';
+import { alertReportHtml } from './landguard/report.mjs';
 import { fingerprint, hashBody, parseCoordinates, verifySig } from '../core.js';
 
 const cleanStr = (v, lo, hi) => String(v ?? '').trim().slice(0, hi);
@@ -72,6 +74,8 @@ export function createApp({ dataDir = join(ROOT, 'data'), now = () => new Date()
   // Land Guard: one tamper-evident evidence chain holding every parcel's onboarding,
   // baseline, change observations, alerts and ground checks.
   const landguard = new EvidenceLog(join(dataDir, 'landguard.jsonl'));
+  // Alert channel: a stub that only logs the intent. Swap for a WhatsApp/SMS sender.
+  const lgSender = async ({ to, parcelId }) => { console.log(`[landguard:alert] ${parcelId} → ${to}`); return { ok: true, stub: true, to }; };
   // Approved verifiers (id -> public key). Only an operator can add one.
   const verifiersFile = join(dataDir, 'verifiers.json');
   const verifiersAccredFile = join(dataDir, 'verifiers-accred.json');
@@ -1050,7 +1054,7 @@ export function createApp({ dataDir = join(ROOT, 'data'), now = () => new Date()
         if (!parsed.ok) return send(res, 400, { error: 'bad_coordinates', message: parsed.error });
         boundary = parsed.points;
       }
-      const made = await makeParcel({ owner: data.owner, label: data.label ?? null, boundary, source: data.source ?? 'map-draw', now: now() });
+      const made = await makeParcel({ owner: data.owner, label: data.label ?? null, boundary, source: data.source ?? 'map-draw', contact: data.contact ?? null, now: now() });
       if (!made.ok) return send(res, 400, made);
       // Re-onboarding the same owner+boundary returns the existing parcel.
       const existing = landguard.parcel(made.parcel.id);
@@ -1058,13 +1062,24 @@ export function createApp({ dataDir = join(ROOT, 'data'), now = () => new Date()
       return send(res, existing ? 200 : 201, { parcel: made.parcel, duplicate: !!existing });
     }
 
-    const m = path.match(/^\/api\/landguard\/parcel\/(PCL-[0-9a-f]{12})(\/watch|\/ground-check)?$/);
+    const m = path.match(/^\/api\/landguard\/parcel\/(PCL-[0-9a-f]{12})(\/watch|\/ground-check|\/report)?$/);
     if (m) {
       const parcel = landguard.parcel(m[1]);
       if (!parcel) return send(res, 404, { error: 'unknown_parcel' });
       const action = m[2];
       if (get && !action) {
         return send(res, 200, { parcel: summarise(parcel), evidence: landguard.forParcel(parcel.id), openAlerts: landguard.openAlerts(parcel.id) });
+      }
+      if (get && action === '/report') {
+        // A printable alert report (the "PDF" a landowner receives). `alert` names the
+        // alert entry's hash; without one the latest open alert is used.
+        const q = new URL(req.url, 'http://x').searchParams.get('alert');
+        const open = landguard.openAlerts(parcel.id);
+        const alertEntry = q ? landguard.forParcel(parcel.id).find((e) => e.type === 'alert' && e.hash === q) : open[open.length - 1];
+        if (!alertEntry) return send(res, 404, { error: 'no_such_alert' });
+        const html = alertReportHtml({ parcel, alertEntry, evaluation: alertEntry.data, generatedAt: now() });
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff' });
+        return res.end(html);
       }
       if (post && action === '/watch') {
         // No live Earth Engine here: the operator posts the observation from a manual
@@ -1075,7 +1090,9 @@ export function createApp({ dataDir = join(ROOT, 'data'), now = () => new Date()
         landguard.recordObservation(parcel.id, data.observation, now());
         const evaluation = evaluateChange(data.observation, { parcel });
         const alert = evaluation.alert ? landguard.recordAlert(evaluation, now()) : null;
-        return send(res, 201, { evaluation, alertHash: alert?.hash ?? null });
+        // Notify the landowner (stub channel) when a parcel they own has changed.
+        const notified = alert ? await sendAlert(lgSender, { parcel, evaluation }) : null;
+        return send(res, 201, { evaluation, alertHash: alert?.hash ?? null, notified });
       }
       if (post && action === '/ground-check') {
         const data = await jsonBody(req, res, 32_000);

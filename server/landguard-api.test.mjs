@@ -17,7 +17,7 @@ async function boot(dir = mkdtempSync(join(tmpdir(), 'lg-api-'))) {
     });
     return { status: res.status, json: await res.json().catch(() => ({})) };
   };
-  return { dir, call, close: () => new Promise((r) => app.server.close(r)) };
+  return { dir, base, call, close: () => new Promise((r) => app.server.close(r)) };
 }
 
 const square = (lat, lon, m = 100) => {
@@ -102,5 +102,40 @@ test('Land Guard API: onboard (array + typed coords), watch, ground-check, evide
   } finally {
     if (a) await a.close().catch(() => {});
     if (b) await b.close().catch(() => {});
+  }
+});
+
+test('Land Guard API: a watch alert notifies a contact and yields a printable report', async () => {
+  const a = await boot();
+  try {
+    // onboard WITH a contact
+    const made = await a.call('/api/landguard/parcel', { method: 'POST', token: 'op', body: {
+      owner: 'Diaspora Ltd', label: 'Kaduna plot', contact: '+2348031234567',
+      coordinatesText: '10.50, 7.44\n10.50, 7.441\n10.501, 7.441\n10.501, 7.44' } });
+    const id = made.json.parcel.id;
+    assert.equal(made.json.parcel.contact, '+2348031234567');
+
+    const watch = await a.call(`/api/landguard/parcel/${id}/watch`, { method: 'POST', token: 'op', body: { observation: { newBuildings: 1, sar: { backscatterChangeDb: 5 } } } });
+    assert.equal(watch.json.evaluation.severity, 'high');
+    assert.equal(watch.json.notified.ok, true, 'landowner notified');
+    assert.equal(watch.json.notified.to, '+2348031234567');
+    const alertHash = watch.json.alertHash;
+
+    // the report is operator-gated HTML
+    assert.equal((await fetch(`${a.base}/api/landguard/parcel/${id}/report?alert=${alertHash}`)).status, 401);
+    const res = await fetch(`${a.base}/api/landguard/parcel/${id}/report?alert=${alertHash}`, { headers: { authorization: 'Bearer op' } });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type'), /text\/html/);
+    const html = await res.text();
+    assert.ok(html.startsWith('<!doctype html>'));
+    assert.ok(html.includes(id) && html.includes('HIGH') && html.includes('new building footprint'));
+
+    // a parcel without a contact is not notified
+    const noContact = await a.call('/api/landguard/parcel', { method: 'POST', token: 'op', body: { owner: 'X', coordinatesText: '9.9, 8.9\n9.9, 8.901\n9.901, 8.901' } });
+    const w2 = await a.call(`/api/landguard/parcel/${noContact.json.parcel.id}/watch`, { method: 'POST', token: 'op', body: { observation: { newBuildings: 1 } } });
+    assert.equal(w2.json.notified.ok, false);
+    assert.equal(w2.json.notified.reason, 'no_contact');
+  } finally {
+    await a.close();
   }
 });

@@ -883,11 +883,11 @@ $('#lg-onboard')?.addEventListener('click', async () => {
   const owner = $('#lg-owner').value.trim();
   const msg = $('#lg-onboard-msg');
   if (!owner) { if (msg) msg.textContent = 'Enter the owner.'; return; }
-  const body = { owner, label: $('#lg-label').value.trim() || null, source: $('#lg-source').value, coordinatesText: $('#lg-coords').value };
+  const body = { owner, label: $('#lg-label').value.trim() || null, contact: $('#lg-contact').value.trim() || null, source: $('#lg-source').value, coordinatesText: $('#lg-coords').value };
   const r = await lg('parcel', { method: 'POST', body });
   if (r.ok) {
     if (msg) msg.textContent = r.json.duplicate ? `Already onboarded: ${r.json.parcel.id}` : `Onboarded ${r.json.parcel.id} (${r.json.parcel.areaHa} ha).`;
-    $('#lg-coords').value = ''; $('#lg-label').value = '';
+    $('#lg-coords').value = ''; $('#lg-label').value = ''; $('#lg-contact').value = '';
     lgSelected = r.json.parcel.id;
     loadLandguard();
   } else {
@@ -919,6 +919,7 @@ async function openParcel(id) {
           <option value="inconclusive">Inconclusive</option>
         </select>
         <input class="sm lg-agent" data-alert="${esc(a.hash)}" placeholder="Agent" maxlength="40" style="flex:1">
+        <a class="sm quiet" href="api/landguard/parcel/${esc(id)}/report?alert=${esc(a.hash)}" target="_blank" rel="noopener" style="text-decoration:none">Open report</a>
         <button class="sm secondary lg-resolve" data-alert="${esc(a.hash)}">Record ground check</button>
       </div>
     </div>`).join('') : '<div class="muted small">No open alerts.</div>';

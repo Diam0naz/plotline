@@ -43,7 +43,7 @@ export async function parcelId(owner, boundary) {
 
 // Build a normalised Parcel. The baseline/watch/evidence fields are placeholders the
 // pipeline modules fill in later; nothing here touches the network.
-export async function makeParcel({ owner, label = null, boundary, source = 'gnss-walk', now = new Date() } = {}) {
+export async function makeParcel({ owner, label = null, boundary, source = 'gnss-walk', contact = null, now = new Date() } = {}) {
   const v = validateBoundary(boundary);
   if (!v.ok) return { ok: false, error: 'bad_boundary', details: v.errors };
   if (!PARCEL_SOURCES.includes(source)) {
@@ -54,6 +54,7 @@ export async function makeParcel({ owner, label = null, boundary, source = 'gnss
     id: await parcelId(owner, boundary),
     label,
     owner: String(owner ?? ''),
+    contact: contact ? String(contact).trim().slice(0, 40) : null, // landowner phone for alerts
     source,
     boundary,
     areaHa: Math.round(m2ToHa(polygonAreaM2(boundary)) * 1000) / 1000,
