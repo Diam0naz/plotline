@@ -10,7 +10,7 @@ import { runChecks } from './checks.mjs';
 import { cleanFireEvidence } from './fire.mjs';
 import {
   CURRENT_METHODOLOGY_ID, METHODOLOGY as M, PAYOUT_RULES as PR, SERIAL_PREFIX, SPLIT_RULES,
-  methodologyById, publicMethodologies,
+  methodologyById, publicMethodologies, estimateCO2e, creditsFromKg,
 } from './methodology.mjs';
 import { allocate, maskMsisdn, mockMobileMoney, normalizeMsisdn, splitKobo } from './payments.mjs';
 
@@ -286,8 +286,10 @@ export class Registry {
     const planting = bodies[1].data ?? {};
     const survival = bodies[2].data ?? {};
     const checks = runChecks({ polygon, planting, survival, bodies, others, method });
-    // Credits are tonnes, not trees: convert the verified activity and round down (conservative).
-    const credits = Math.floor((checks.estAlive * method.kgCO2ePerTreeYear) / 1000);
+    // Credits are tonnes, not trees: the methodology converts the verified activity
+    // (a flat factor for v0/v1, measured Chave 2014 biomass for v2) and rounds down.
+    const estimate = estimateCO2e(method, { estAlive: checks.estAlive, survival });
+    const credits = creditsFromKg(estimate.kgCO2e);
     if (!checks.hard.length && credits < 1) {
       checks.hard.push({ code: 'below_one_tonne', text: 'This plot does not reach one tonne of CO2e under this methodology' });
     }
@@ -304,7 +306,7 @@ export class Registry {
       subId, fp, pub, plotKey, farmId: bodies[0].farmId, farmName: bodies[0].data?.name ?? null, polygon,
       recordHashes: records.map((r) => r.hash), msisdnKey: nkey || null, masked: num ? maskMsisdn(num) : null, checks,
       units: credits, activityUnits: checks.estAlive, trees: planting.count, sample: survival.sampleSize, alive: survival.alive,
-      methodology: method.id, methodologyVersion: method.version, baselineId: method.baseline.id,
+      estimate, methodology: method.id, methodologyVersion: method.version, baselineId: method.baseline.id,
       projectId: project?.id ?? null,
     };
     if (checks.hard.length) {
@@ -434,6 +436,7 @@ export class Registry {
       methodology: method.id, methodologyVersion: method.version, baselineId: method.baseline.id,
       projectId: s.projectId ?? null, vintage: new Date(s.receivedAt).getUTCFullYear(),
       activityUnits: s.activityUnits ?? s.trees, kgCO2e: s.units * 1000,
+      estimate: s.estimate ?? null,
     });
     return this.issuances[this.issuances.length - 1];
   }
@@ -848,6 +851,7 @@ export class Registry {
       areaHa: Math.round(s.checks.areaHa * 100) / 100, receivedAt: s.receivedAt, polygon: s.polygon,
       payoutTo: s.masked, issuanceId: s.issuanceId ?? null,
       methodology: s.methodology ?? null, methodologyVersion: s.methodologyVersion ?? null, baselineId: s.baselineId ?? null,
+      estimate: s.estimate ?? null,
       decision: s.decision ? { by: s.decision.body.verifierId, decision: s.decision.body.decision, note: s.decision.body.note, ts: s.decision.body.ts, sig: s.decision.sig, fire: s.decision.body.fire ?? null } : null,
     };
   }

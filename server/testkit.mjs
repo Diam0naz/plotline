@@ -29,12 +29,23 @@ export async function makeSubmission(farmer, {
   farmId = 'f1', name = 'Demo plot', polygon, trees = 400, sample = 40, alive = 34,
   plantTs = Date.parse('2026-06-01T09:00:00Z'), survTs = Date.parse('2026-10-01T09:00:00Z'), score = 95, flags = [],
   msisdn = '08031234567',
+  // Per-sampled-tree measurements for the allometric methodology (DEMO-AGROFORESTRY-2).
+  // `measure` generates `sample` trees (`alive` of them living); or pass `sampleTrees` directly.
+  // Omit both for the fixed methodologies, whose survival record has no measurements.
+  measure = null, sampleTrees = null,
 } = {}) {
   const c = { lat: (polygon[0].lat + polygon[2].lat) / 2, lon: (polygon[0].lon + polygon[2].lon) / 2 };
+  const survivalData = { sampleSize: sample, alive };
+  const measured = sampleTrees ?? (measure
+    ? Array.from({ length: sample }, (_, i) => ({
+        species: measure.species ?? 'gmelina', dbh: measure.dbh ?? 8, height: measure.height ?? 5, alive: i < alive,
+      }))
+    : null);
+  if (measured) survivalData.trees = measured;
   const records = [
     await rec(farmer, 'farm', farmId, c, { name, crop: 'agroforestry', polygon }, plantTs - 1000, score, flags),
     await rec(farmer, 'planting', farmId, c, { count: trees, species: 'Mixed' }, plantTs, score, flags),
-    await rec(farmer, 'survival', farmId, c, { sampleSize: sample, alive }, survTs, score, flags),
+    await rec(farmer, 'survival', farmId, c, survivalData, survTs, score, flags),
   ];
   return { records, pub: farmer.pub, msisdn };
 }
