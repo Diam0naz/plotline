@@ -18,7 +18,10 @@ import { classifyScoutPhotos, normalizeImages, classifyConfigured, CLASSIFY_MAX_
 import { publishHead } from './anchor-publish.mjs';
 import { Accounts, LOGIN_FAILED, entryMap, Sessions, cookieOriginOk, clearSessionCookie, parseCookies, sameOrigin, sessionCookie, sessionToken, verifyPassword } from './auth.mjs';
 import { createCache } from './cache.mjs';
-import { fingerprint, hashBody, verifySig } from '../core.js';
+import { EvidenceLog } from './landguard/evidence.mjs';
+import { makeParcel } from './landguard/parcel.mjs';
+import { evaluateChange } from './landguard/changewatch.mjs';
+import { fingerprint, hashBody, parseCoordinates, verifySig } from '../core.js';
 
 const cleanStr = (v, lo, hi) => String(v ?? '').trim().slice(0, hi);
 
@@ -66,6 +69,9 @@ export function createApp({ dataDir = join(ROOT, 'data'), now = () => new Date()
   mkdirSync(dataDir, { recursive: true });
   const ledger = new Ledger(join(dataDir, 'ledger.jsonl'));
   const anchors = new AnchorReceipts(join(dataDir, 'anchors.jsonl'));
+  // Land Guard: one tamper-evident evidence chain holding every parcel's onboarding,
+  // baseline, change observations, alerts and ground checks.
+  const landguard = new EvidenceLog(join(dataDir, 'landguard.jsonl'));
   // Approved verifiers (id -> public key). Only an operator can add one.
   const verifiersFile = join(dataDir, 'verifiers.json');
   const verifiersAccredFile = join(dataDir, 'verifiers-accred.json');
@@ -611,6 +617,7 @@ export function createApp({ dataDir = join(ROOT, 'data'), now = () => new Date()
     }
 
     if (path.startsWith('/api/registry/') || path === '/api/submit' || path === '/api/renew') return await registryApi(req, res, path);
+    if (path.startsWith('/api/landguard/')) return await landguardApi(req, res, path);
 
     // ── Neon services ─────────────────────────────────────────────────────
     // Live service status: Postgres reachability, Auth tenant JWKS, the deployed
@@ -1012,6 +1019,77 @@ export function createApp({ dataDir = join(ROOT, 'data'), now = () => new Date()
       const result = registry.authorizeIssuance(data ?? {});
       if (result.ok) await cache?.invalidate();
       return answer(res, result, 201);
+    }
+    return send(res, 404, { error: 'unknown endpoint' });
+  }
+
+  // ── Land Guard: parcel watch, alerts and tamper-evident evidence ──────────
+  // Operator-run in the MVP (hand-delivered onboarding, Earth Engine run manually),
+  // so every route is operator-gated. Reads carry owner info, so they are not public.
+  async function landguardApi(req, res, path) {
+    if (!isAdmin(req)) return send(res, 401, { error: 'operator token required' });
+    const get = req.method === 'GET';
+    const post = req.method === 'POST';
+
+    const summarise = (p) => ({ ...p, openAlerts: landguard.openAlerts(p.id).length });
+
+    if (get && path === '/api/landguard/parcels') {
+      return send(res, 200, { parcels: landguard.parcels().map(summarise) });
+    }
+    if (get && path === '/api/landguard/alerts') {
+      return send(res, 200, { alerts: landguard.labelledAlerts() });
+    }
+    if (post && path === '/api/landguard/parcel') {
+      const data = await jsonBody(req, res, 64_000);
+      if (data === undefined) return;
+      // A boundary can be sent as an array of {lat,lon}, or as pasted "lat, lon" text
+      // for people who already have their corners and type them in themselves.
+      let boundary = data.boundary;
+      if (typeof data.coordinatesText === 'string') {
+        const parsed = parseCoordinates(data.coordinatesText);
+        if (!parsed.ok) return send(res, 400, { error: 'bad_coordinates', message: parsed.error });
+        boundary = parsed.points;
+      }
+      const made = await makeParcel({ owner: data.owner, label: data.label ?? null, boundary, source: data.source ?? 'map-draw', now: now() });
+      if (!made.ok) return send(res, 400, made);
+      // Re-onboarding the same owner+boundary returns the existing parcel.
+      const existing = landguard.parcel(made.parcel.id);
+      if (!existing) landguard.recordOnboard(made.parcel, now());
+      return send(res, existing ? 200 : 201, { parcel: made.parcel, duplicate: !!existing });
+    }
+
+    const m = path.match(/^\/api\/landguard\/parcel\/(PCL-[0-9a-f]{12})(\/watch|\/ground-check)?$/);
+    if (m) {
+      const parcel = landguard.parcel(m[1]);
+      if (!parcel) return send(res, 404, { error: 'unknown_parcel' });
+      const action = m[2];
+      if (get && !action) {
+        return send(res, 200, { parcel: summarise(parcel), evidence: landguard.forParcel(parcel.id), openAlerts: landguard.openAlerts(parcel.id) });
+      }
+      if (post && action === '/watch') {
+        // No live Earth Engine here: the operator posts the observation from a manual
+        // EE run (the MVP workflow). The decision logic is the same either way.
+        const data = await jsonBody(req, res, 16_000);
+        if (data === undefined) return;
+        if (!data.observation || typeof data.observation !== 'object') return send(res, 400, { error: 'observation_required', message: 'post an { observation } object (a parsed Sentinel-1/2 result)' });
+        landguard.recordObservation(parcel.id, data.observation, now());
+        const evaluation = evaluateChange(data.observation, { parcel });
+        const alert = evaluation.alert ? landguard.recordAlert(evaluation, now()) : null;
+        return send(res, 201, { evaluation, alertHash: alert?.hash ?? null });
+      }
+      if (post && action === '/ground-check') {
+        const data = await jsonBody(req, res, 32_000);
+        if (data === undefined) return;
+        try {
+          const entry = landguard.recordGroundCheck(parcel.id, {
+            alertHash: data.alertHash, verdict: data.verdict, photos: data.photos ?? [],
+            agent: data.agent ?? null, note: data.note ?? null,
+          }, now());
+          return send(res, 201, { ok: true, entry });
+        } catch (err) {
+          return send(res, 400, { error: 'bad_ground_check', message: err.message });
+        }
+      }
     }
     return send(res, 404, { error: 'unknown endpoint' });
   }

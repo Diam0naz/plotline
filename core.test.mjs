@@ -122,6 +122,18 @@ test('practice logs keep only known practices in a fixed order', () => {
   assert.equal(C.practiceSummary(['organic_fertiliser', 'residue_kept']), 'Crop residue left on the field, Organic fertiliser or manure used');
 });
 
+test('parseCoordinates reads typed corners and rejects malformed input', () => {
+  const ok = C.parseCoordinates('9.9, 8.9\n9.9 8.901\n# a comment\n9.901,8.901\n\n9.901, 8.9');
+  assert.equal(ok.ok, true);
+  assert.equal(ok.points.length, 4);
+  assert.deepEqual(ok.points[1], { lat: 9.9, lon: 8.901 });
+
+  assert.match(C.parseCoordinates('9.9, 8.9\n9.9').error, /Line 2/); // only one number
+  assert.match(C.parseCoordinates('9.9, 8.9\nabc, 8.9\n9.9,9').error, /Line 2/); // not a number
+  assert.match(C.parseCoordinates('200, 8.9\n9.9,8.9\n9.9,9').error, /±90/); // lat out of range
+  assert.match(C.parseCoordinates('9.9, 8.9\n9.9, 8.901').error, /at least 3 points/); // too few
+});
+
 test('key backup: a passphrase-encrypted export round-trips and still signs', async () => {
   const keys = await C.generateKeys();
   const backup = await C.encryptKeypair(keys, 'correct horse battery staple');

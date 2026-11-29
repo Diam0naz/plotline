@@ -10,14 +10,15 @@ Scaffolding for the Land Security direction described in
 |------|-------|
 | `parcel.mjs` | **done (core)** — Parcel model, boundary validation, stable id. Survey‑plan (Minna→WGS84) import is a deliberate stub. |
 | `changewatch.mjs` | **done (core)** — change-signal evaluation + alert decision (NDVI/NDBI/SAR/new-building, cloud-aware, ground-check gated). The Earth Engine fetch is injected, so this is the pure, testable core; the EE script that produces the observation is still to build. |
-| `evidence.mjs` | **done** — per-parcel tamper-evident hash-chained log (baseline → observation → alert → ground-check), with the field-verdict dataset (`labelledAlerts`) and optional JSONL persistence. |
-| `*.test.mjs` | tests for the implemented parts (parcel: 5, changewatch: 8, evidence: 7) |
+| `evidence.mjs` | **done** — per-parcel tamper-evident hash-chained log (onboard → baseline → observation → alert → ground-check), parcels reconstructed from the chain, field-verdict dataset (`labelledAlerts`), optional JSONL persistence. |
+| server API (in `../server.mjs`) | **done** — operator-gated `/api/landguard/*`: onboard a parcel (boundary array **or** typed `coordinatesText`), list, detail+evidence, `POST .../watch` (evaluates a posted observation — EE run manually in the MVP), `POST .../ground-check`. Persists to `<dataDir>/landguard.jsonl`. |
+| `*.test.mjs` + `../landguard-api.test.mjs` | tests (parcel: 5, changewatch: 8, evidence: 7, API: 1 end-to-end) |
 
 Everything else below is planned, not built.
 
 ## Task → file map (from the roadmap's "suggested next tasks")
 
-1. **Parcel model + survey‑plan import** → `parcel.mjs` *(model done; `importSurveyPlan` stubbed — needs a verified proj4/pyproj Minna EPSG:2639x → WGS84 transform, tested against known beacons)*.
+1. **Parcel model + import** → `parcel.mjs` *(model done)*. Manual entry works today: onboard from typed `lat, lon` corners via `core.parseCoordinates` — also added to the farmer app's farm mapping ("I already have the coordinates", flagged as hand‑entered / not GNSS‑verified). **Still stubbed:** `importSurveyPlan` (a verified proj4/pyproj Minna EPSG:2639x → WGS84 transform, tested against known beacons).
 2. **Change detection** → `changewatch.mjs` *(decision logic done)*. `evaluateChange(observation)` turns a parsed S1+S2 observation (NDVI drop, NDBI rise, SAR change, new-building count, cloud fraction) into signals + a severity + a ground-check-gated alert; `watchParcel(parcel, fetchObservation)` injects the fetch. **Still to build:** the Earth Engine script that produces the `observation` for a parcel's boundary + window (needs network + EE auth).
 3. **Alert PDF** → `alert-pdf.mjs` — before/after imagery, change polygons, the parcel's ledger hash.
 4. **WhatsApp hook** → `notify.mjs` — stub first (log the payload), then a provider.

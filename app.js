@@ -396,14 +396,16 @@ const activeFarm = () => farmById(S.activeFarm) || S.farms[0] || null;
 async function addRecord(kind, farm, fix, data, opts = {}) {
   const prev = 'prev' in opts ? opts.prev : lastKnown;
   const now = opts.now || Date.now();
-  const check = C.assessFix(fix, prev, kind === 'farm' ? null : farm, now);
+  // A hand-entered boundary has no GNSS fix to score, so the caller passes an explicit
+  // quality (flagged "manual_entry") instead of pretending assessFix saw a real fix.
+  const check = opts.quality || C.assessFix(fix, prev, kind === 'farm' ? null : farm, now);
   const body = {
     id: uid(),
     kind,
     farmId: farm.id,
     lat: round(fix.lat, 7),
     lon: round(fix.lon, 7),
-    acc: round(fix.acc, 1),
+    acc: fix.acc == null ? null : round(fix.acc, 1),
     ts: new Date(fix.ts).toISOString(),
     geohash: C.geohash(fix.lat, fix.lon, 7),
     quality: check,
@@ -481,7 +483,7 @@ function drawFarmMap() {
 }
 
 // ---------- boundary walk ----------
-const walk = { on: false, pts: [], done: false };
+const walk = { on: false, pts: [], done: false, manual: false };
 
 function updateHud() {
   // Mission-control HUD over the map (app.html). Guards: HUD exists only in the app shell.
@@ -578,16 +580,45 @@ function locateFarms() {
 
 $('#walk-btn').addEventListener('click', async () => {
   if (!(await startGps())) return;
-  walk.on = true; walk.pts = []; walk.done = false; centered = false;
+  walk.on = true; walk.pts = []; walk.done = false; walk.manual = false; centered = false;
   $('#farm-form').classList.add('hidden');
+  $('#coords-form').classList.add('hidden');
   toast('Walk to the first corner, then tap Mark corner');
   walkButtons(); walkStats(); drawWalk();
 });
 $('#walk-cancel').addEventListener('click', () => {
-  walk.on = false; walk.pts = []; walk.done = false; centered = false;
+  walk.on = false; walk.pts = []; walk.done = false; walk.manual = false; centered = false;
   stopGps();
   $('#farm-form').classList.add('hidden');
   walkButtons(); walkStats(); drawWalk();
+});
+
+// Manual entry: type/paste known corners instead of walking the boundary.
+$('#coords-btn').addEventListener('click', () => {
+  $('#walk-idle').classList.add('hidden');
+  $('#coords-form').classList.remove('hidden');
+  $('#coords-err').hidden = true;
+  $('#coords-text').focus();
+});
+$('#coords-cancel').addEventListener('click', () => {
+  $('#coords-form').classList.add('hidden');
+  $('#coords-text').value = '';
+  $('#coords-err').hidden = true;
+  $('#walk-idle').classList.remove('hidden');
+});
+$('#coords-use').addEventListener('click', () => {
+  const parsed = C.parseCoordinates($('#coords-text').value);
+  const err = $('#coords-err');
+  if (!parsed.ok) { err.textContent = parsed.error; err.hidden = false; return; }
+  err.hidden = true;
+  walk.on = false; walk.done = true; walk.manual = true;
+  walk.pts = parsed.points.map((p) => ({ lat: p.lat, lon: p.lon, acc: null }));
+  $('#coords-form').classList.add('hidden');
+  $('#coords-text').value = '';
+  if (farmMap) farmMap.fitBounds(latlngs(walk.pts), { padding: [30, 30], maxZoom: 19 });
+  walkButtons(); walkStats(); drawWalk();
+  $('#farm-form').classList.remove('hidden');
+  $('#farm-name').focus();
 });
 $('#locate-me-btn').addEventListener('click', locateMe);
 $('#locate-farms-btn').addEventListener('click', locateFarms);
@@ -616,6 +647,7 @@ $('#farm-form').addEventListener('submit', async (e) => {
   try {
     const name = $('#farm-name').value.trim();
     if (!name) return;
+    const manual = walk.manual === true;
     const c = C.centroid(walk.pts);
     const farm = {
       id: uid(),
@@ -625,14 +657,16 @@ $('#farm-form').addEventListener('submit', async (e) => {
       areaM2: C.polygonAreaM2(walk.pts),
       perimeterM: C.perimeterM(walk.pts),
       createdTs: new Date().toISOString(),
+      source: manual ? 'manual' : 'gnss-walk',
     };
     S.farms.push(farm);
     S.activeFarm = farm.id;
     await addRecord('farm', farm, {
       lat: c.lat, lon: c.lon, ts: Date.now(),
-      acc: Math.max(...walk.pts.map((p) => p.acc)),
-    }, { name, crop: farm.crop, areaM2: round(farm.areaM2, 1), polygon: farm.polygon }, { prev: null });
-    walk.pts = []; walk.done = false;
+      acc: manual ? null : Math.max(...walk.pts.map((p) => p.acc)),
+    }, { name, crop: farm.crop, areaM2: round(farm.areaM2, 1), polygon: farm.polygon, source: farm.source },
+    { prev: null, quality: manual ? { score: 0, flags: ['manual_entry'] } : undefined });
+    walk.pts = []; walk.done = false; walk.manual = false;
     $('#farm-form').reset();
     $('#farm-form').classList.add('hidden');
     walkStats(); walkButtons(); drawWalk(); drawFarmMap(); renderFarmList(); renderAll();

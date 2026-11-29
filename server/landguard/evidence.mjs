@@ -18,7 +18,7 @@ import { canonical } from '../../core.js';
 export const ZERO = '0'.repeat(64);
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 
-export const EVIDENCE_TYPES = Object.freeze(['baseline', 'observation', 'alert', 'ground_check', 'note']);
+export const EVIDENCE_TYPES = Object.freeze(['onboard', 'baseline', 'observation', 'alert', 'ground_check', 'note']);
 // A field agent's verdict on an alert — this is what accrues the labelled dataset.
 export const VERDICTS = Object.freeze(['confirmed', 'false_positive', 'inconclusive']);
 
@@ -79,6 +79,13 @@ export class EvidenceLog {
     return e;
   }
 
+  // Onboard a parcel: the chain IS the parcel store, so a parcel is reconstructed from
+  // its latest onboard entry (re-onboarding updates it) and the whole history is kept.
+  recordOnboard(parcel, now) {
+    if (!parcel?.id) throw new Error('recordOnboard needs a parcel with an id');
+    return this.append(parcel.id, 'onboard', parcel, now);
+  }
+
   // The Sentinel-1/2 snapshot taken at onboarding (store references + metadata, not pixels).
   recordBaseline(parcelId, baseline, now) {
     return this.append(parcelId, 'baseline', baseline, now);
@@ -112,6 +119,19 @@ export class EvidenceLog {
   }
 
   // ---- reads ----
+  // Every onboarded parcel, latest record per id.
+  parcels() {
+    const latest = new Map();
+    for (const e of this.entries) if (e.type === 'onboard') latest.set(e.parcelId, e.data);
+    return [...latest.values()];
+  }
+
+  parcel(parcelId) {
+    let found = null;
+    for (const e of this.entries) if (e.type === 'onboard' && e.parcelId === parcelId) found = e.data;
+    return found;
+  }
+
   forParcel(parcelId) {
     return this.entries.filter((e) => e.parcelId === parcelId);
   }
