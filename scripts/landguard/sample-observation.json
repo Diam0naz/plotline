@@ -1,0 +1,22 @@
+{
+  "window": {
+    "from": "2026-10-01",
+    "to": "2026-10-31"
+  },
+  "ndvi": {
+    "baseline": 0.72,
+    "current": 0.41,
+    "dropPct": 0.4306
+  },
+  "ndbi": {
+    "baseline": -0.1,
+    "current": 0.18,
+    "rise": 0.28
+  },
+  "sar": {
+    "backscatterChangeDb": 4.3
+  },
+  "buildingsNow": 4,
+  "newBuildings": 2,
+  "cloudFraction": 0.31
+}
