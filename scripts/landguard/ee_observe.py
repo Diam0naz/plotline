@@ -92,20 +92,39 @@ def _init_ee(project):
     return ee
 
 
-def fetch_from_ee(boundary, windows, project=None, min_confidence=0.70):
+def _s2_cloud_masked(ee, geom, start, end, max_cloud_prob):
+    """Sentinel-2 SR joined to s2cloudless, cloudy pixels masked out. Per-pixel, not
+    the scene-level CLOUDY_PIXEL_PERCENTAGE flag, so NDVI/NDBI aren't skewed by cloud."""
+    s2 = (ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+          .filterBounds(geom).filterDate(start, end))
+    probs = (ee.ImageCollection("COPERNICUS/S2_CLOUD_PROBABILITY")
+             .filterBounds(geom).filterDate(start, end))
+    joined = ee.ImageCollection(ee.Join.saveFirst("cloud").apply(
+        primary=s2, secondary=probs,
+        condition=ee.Filter.equals(leftField="system:index", rightField="system:index")))
+
+    def _mask(img):
+        img = ee.Image(img)
+        prob = ee.Image(img.get("cloud")).select("probability")
+        return img.updateMask(prob.lt(max_cloud_prob))
+
+    return joined.map(_mask)
+
+
+def fetch_from_ee(boundary, windows, project=None, min_confidence=0.70, max_cloud_prob=40):
     ee = _init_ee(project)
     ring = [[p["lon"], p["lat"]] for p in boundary]
     geom = ee.Geometry.Polygon([ring])
     (b0, b1), (c0, c1) = windows["baseline"], windows["current"]
 
     def s2_ndxi(start, end):
-        img = (ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
-               .filterBounds(geom).filterDate(start, end)
-               .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 60)).median())
-        ndvi = img.normalizedDifference(["B8", "B4"]).rename("ndvi")
-        ndbi = img.normalizedDifference(["B11", "B8"]).rename("ndbi")
-        stats = ndvi.addBands(ndbi).reduceRegion(
-            ee.Reducer.mean(), geom, 10, maxPixels=int(1e9)).getInfo()
+        col = _s2_cloud_masked(ee, geom, start, end, max_cloud_prob)
+        if col.size().getInfo() == 0:  # no usable imagery in this window
+            return None, None
+        img = col.median()
+        stats = (img.normalizedDifference(["B8", "B4"]).rename("ndvi")
+                 .addBands(img.normalizedDifference(["B11", "B8"]).rename("ndbi"))
+                 .reduceRegion(ee.Reducer.mean(), geom, 10, maxPixels=int(1e9)).getInfo())
         return stats.get("ndvi"), stats.get("ndbi")
 
     def s1_vv(start, end):
@@ -114,14 +133,22 @@ def fetch_from_ee(boundary, windows, project=None, min_confidence=0.70):
                .filter(ee.Filter.eq("instrumentMode", "IW"))
                .filter(ee.Filter.listContains("transmitterReceiverPolarisation", "VV"))
                .select("VV"))
-        stats = col.mean().reduceRegion(ee.Reducer.mean(), geom, 10, maxPixels=int(1e9)).getInfo()
-        return stats.get("VV")
+        if col.size().getInfo() == 0:
+            return None
+        # Speckle-reduce before comparing (S1_GRD is already border-noise corrected).
+        img = col.mean().focal_median(30, "circle", "meters")
+        return img.reduceRegion(ee.Reducer.mean(), geom, 10, maxPixels=int(1e9)).getInfo().get("VV")
+
+    def cloud_fraction(start, end):
+        probs = (ee.ImageCollection("COPERNICUS/S2_CLOUD_PROBABILITY")
+                 .filterBounds(geom).filterDate(start, end).select("probability"))
+        if probs.size().getInfo() == 0:
+            return 0.0
+        mean = probs.mean().reduceRegion(ee.Reducer.mean(), geom, 10, maxPixels=int(1e9)).getInfo().get("probability")
+        return (mean or 0.0) / 100.0
 
     ndvi_b, ndbi_b = s2_ndxi(b0, b1)
     ndvi_c, ndbi_c = s2_ndxi(c0, c1)
-    cloud = (ee.ImageCollection("COPERNICUS/S2_CLOUD_PROBABILITY")
-             .filterBounds(geom).filterDate(c0, c1).select("probability").mean()
-             .reduceRegion(ee.Reducer.mean(), geom, 10, maxPixels=int(1e9)).getInfo())
     buildings_now = int((ee.FeatureCollection("GOOGLE/Research/open-buildings/v3/polygons")
                          .filter("confidence >= %f" % min_confidence)
                          .filterBounds(geom)).size().getInfo())
@@ -130,20 +157,33 @@ def fetch_from_ee(boundary, windows, project=None, min_confidence=0.70):
         "ndbi_base": ndbi_b, "ndbi_cur": ndbi_c,
         "vv_base": s1_vv(b0, b1), "vv_cur": s1_vv(c0, c1),
         "buildings_now": buildings_now,
-        "cloud_frac": (cloud.get("probability") or 0) / 100.0,
+        "cloud_frac": cloud_fraction(c0, c1),
     }
+
+
+def post_watch(base_url, parcel_id, token, obs, timeout=30):
+    """POST the observation straight to the Land Guard watch endpoint (automation:
+    no manual paste). Stdlib only, no extra deps."""
+    import urllib.request
+    url = base_url.rstrip("/") + "/api/landguard/parcel/" + parcel_id + "/watch"
+    body = json.dumps({"observation": obs}).encode()
+    req = urllib.request.Request(url, data=body, method="POST", headers={
+        "content-type": "application/json", "authorization": "Bearer " + token})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.status, json.loads(resp.read().decode())
 
 
 # ---- CLI --------------------------------------------------------------------
 
-def _boundary_from_parcel(doc):
-    """Accept the /api/landguard/parcel/:id response, or a bare parcel/boundary."""
+def _parcel_from_doc(doc):
+    """Accept the /api/landguard/parcel/:id response, or a bare parcel/boundary.
+    Returns (boundary, baseline_buildings, parcel_id)."""
     parcel = doc.get("parcel", doc) if isinstance(doc, dict) else doc
     if isinstance(parcel, list):
-        return parcel, 0
+        return parcel, 0, None
     boundary = parcel.get("boundary")
     baseline_buildings = (parcel.get("baseline") or {}).get("buildingsNow", 0)
-    return boundary, baseline_buildings
+    return boundary, baseline_buildings, parcel.get("id")
 
 
 def _self_test():
@@ -174,6 +214,11 @@ def main():
                     help="building count recorded at onboarding (else taken from the parcel's baseline)")
     ap.add_argument("--project", help="Earth Engine project id (else GEE_PROJECT_ID)")
     ap.add_argument("--min-confidence", type=float, default=0.70, help="Open Buildings confidence threshold")
+    ap.add_argument("--max-cloud-prob", type=int, default=40, help="s2cloudless probability (%) above which a pixel is masked")
+    ap.add_argument("--observation-file", help="post/print an existing observation JSON instead of computing one")
+    ap.add_argument("--post", metavar="BASE_URL", help="POST the observation to BASE_URL/api/landguard/parcel/<id>/watch")
+    ap.add_argument("--parcel-id", help="parcel id for --post (else taken from the --parcel/--observation file)")
+    ap.add_argument("--token", help="operator bearer token for --post (else ADMIN_TOKEN env)")
     ap.add_argument("--self-test", action="store_true", help="run the offline assembly/validation test and exit")
     args = ap.parse_args()
 
@@ -181,28 +226,45 @@ def main():
         _self_test()
         return
 
-    if not (args.parcel and args.baseline and args.current):
-        ap.error("--parcel, --baseline and --current are required (or use --self-test)")
+    parcel_id = args.parcel_id
 
-    with open(args.parcel) as fh:
-        boundary, baseline_buildings = _boundary_from_parcel(json.load(fh))
-    if not boundary or len(boundary) < 3:
-        ap.error("the parcel has no usable boundary")
-    if args.baseline_buildings is not None:
-        baseline_buildings = args.baseline_buildings
+    if args.observation_file:
+        with open(args.observation_file) as fh:
+            obs = json.load(fh)
+    else:
+        if not (args.parcel and args.baseline and args.current):
+            ap.error("--parcel, --baseline and --current are required (or use --observation-file / --self-test)")
+        with open(args.parcel) as fh:
+            boundary, baseline_buildings, pid = _parcel_from_doc(json.load(fh))
+        parcel_id = parcel_id or pid
+        if not boundary or len(boundary) < 3:
+            ap.error("the parcel has no usable boundary")
+        if args.baseline_buildings is not None:
+            baseline_buildings = args.baseline_buildings
+        window = {"baseline": {"from": args.baseline[0], "to": args.baseline[1]},
+                  "current": {"from": args.current[0], "to": args.current[1]}}
+        try:
+            raw = fetch_from_ee(boundary, {"baseline": tuple(args.baseline), "current": tuple(args.current)},
+                                project=args.project, min_confidence=args.min_confidence,
+                                max_cloud_prob=args.max_cloud_prob)
+        except ImportError:
+            ap.error("earthengine-api is not installed: pip install earthengine-api")
+        obs = assemble_observation(raw, baseline_buildings=baseline_buildings, window=window)
 
-    window = {"baseline": {"from": args.baseline[0], "to": args.baseline[1]},
-              "current": {"from": args.current[0], "to": args.current[1]}}
-    try:
-        raw = fetch_from_ee(boundary, {"baseline": tuple(args.baseline), "current": tuple(args.current)},
-                            project=args.project, min_confidence=args.min_confidence)
-    except ImportError:
-        ap.error("earthengine-api is not installed: pip install earthengine-api")
-    obs = assemble_observation(raw, baseline_buildings=baseline_buildings, window=window)
     problems = validate_observation(obs)
     if problems:
         print("WARNING: " + "; ".join(problems), file=sys.stderr)
-    print(json.dumps(obs, indent=2))
+
+    if args.post:
+        token = args.token or os.environ.get("ADMIN_TOKEN")
+        if not parcel_id:
+            ap.error("--post needs a parcel id (--parcel-id, or a --parcel/--observation file that has one)")
+        if not token:
+            ap.error("--post needs an operator token (--token or ADMIN_TOKEN)")
+        status, resp = post_watch(args.post, parcel_id, token, obs)
+        print(json.dumps({"posted": status, "response": resp}, indent=2))
+    else:
+        print(json.dumps(obs, indent=2))
 
 
 if __name__ == "__main__":
