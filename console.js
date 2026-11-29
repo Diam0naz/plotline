@@ -178,6 +178,7 @@ function activatePanel(id) {
   $$('.cnav button').forEach((b) => b.classList.toggle('on', b.dataset.p === id));
   $$('.panel').forEach((p) => p.classList.toggle('active', p.id === 'p-' + id));
   if (id === 'log') renderLog();
+  if (id === 'landguard') loadLandguard();
   if ((id === 'queue' || id === 'verify') && map) setTimeout(() => map.invalidateSize(), 50);
 }
 
@@ -851,6 +852,113 @@ async function anchorStatusHtml() {
     ? ` · <a href="${esc(live.explorer)}" target="_blank" rel="noopener">view on-chain ↗</a>` : '';
   const tag = live ? 'live on Solana' : 'dry-run — not yet on-chain';
   return `<div class="alert-box green" style="margin-top:var(--s2)">⚓ Anchored: head #${la.seq} · ${esc(tag)} · ${esc(when(la.ts))}${link}</div>`;
+}
+
+/* ══════════════════════════════════════════════
+   LAND GUARD  (operator: onboard · watch · confirm on the ground)
+══════════════════════════════════════════════ */
+const lg = (path, opts = {}) => api(path, { ...opts, base: 'api/landguard/' });
+const SEV = { none: 'empty', low: 'ok', medium: 'ok', high: 'bad' };
+let lgSelected = null; // currently open parcel id
+
+async function loadLandguard() {
+  const r = await lg('parcels');
+  const box = $('#lg-parcels');
+  if (!box) return;
+  if (!r.ok) { box.innerHTML = '<div class="muted small">Could not load parcels.</div>'; return; }
+  const parcels = r.json.parcels || [];
+  box.innerHTML = parcels.length ? parcels.map(p => `
+    <button class="item lg-parcel" data-id="${esc(p.id)}" style="text-align:left">
+      <div class="lead"><strong>${esc(p.label || p.owner || p.id)}</strong><span class="sub">${esc(p.id)} · ${p.areaHa} ha · ${esc(p.source)}</span></div>
+      <span class="badge ${p.openAlerts ? 'bad' : 'good'}">${p.openAlerts ? p.openAlerts + ' open' : 'clear'}</span>
+    </button>`).join('') : '<div class="muted small">No parcels yet. Onboard one on the left.</div>';
+  box.querySelectorAll('.lg-parcel').forEach(b => b.addEventListener('click', () => openParcel(b.dataset.id)));
+  if (lgSelected && parcels.some(p => p.id === lgSelected)) openParcel(lgSelected);
+}
+
+$('#lg-refresh')?.addEventListener('click', () => loadLandguard());
+$('#lg-detail-close')?.addEventListener('click', () => { lgSelected = null; $('#lg-detail-card').hidden = true; });
+
+$('#lg-onboard')?.addEventListener('click', async () => {
+  const owner = $('#lg-owner').value.trim();
+  const msg = $('#lg-onboard-msg');
+  if (!owner) { if (msg) msg.textContent = 'Enter the owner.'; return; }
+  const body = { owner, label: $('#lg-label').value.trim() || null, source: $('#lg-source').value, coordinatesText: $('#lg-coords').value };
+  const r = await lg('parcel', { method: 'POST', body });
+  if (r.ok) {
+    if (msg) msg.textContent = r.json.duplicate ? `Already onboarded: ${r.json.parcel.id}` : `Onboarded ${r.json.parcel.id} (${r.json.parcel.areaHa} ha).`;
+    $('#lg-coords').value = ''; $('#lg-label').value = '';
+    lgSelected = r.json.parcel.id;
+    loadLandguard();
+  } else {
+    if (msg) msg.textContent = r.json?.message || r.json?.error || 'Could not onboard this parcel.';
+  }
+});
+
+async function openParcel(id) {
+  lgSelected = id;
+  const r = await lg(`parcel/${encodeURIComponent(id)}`);
+  const card = $('#lg-detail-card');
+  const box = $('#lg-detail');
+  if (!card || !box) return;
+  card.hidden = false;
+  if (!r.ok) { box.innerHTML = '<div class="alert-box red">Could not load this parcel.</div>'; return; }
+  const { parcel, evidence, openAlerts } = r.json;
+  $('#lg-detail-title').textContent = parcel.label || parcel.owner || parcel.id;
+
+  const alertsHtml = (openAlerts || []).length ? openAlerts.map(a => `
+    <div class="item" style="display:block">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <strong>${esc(a.data.severity)} severity</strong><span class="badge ${SEV[a.data.severity] || 'ok'}">open · ${esc(when(a.ts))}</span>
+      </div>
+      <div class="small" style="margin-top:var(--s1)">${(a.data.signals || []).map(s => esc(s.text)).join('<br>') || 'change detected'}</div>
+      <div class="row" style="margin-top:var(--s2);gap:var(--s2);align-items:center">
+        <select class="sm lg-verdict" data-alert="${esc(a.hash)}">
+          <option value="confirmed">Confirmed</option>
+          <option value="false_positive">False positive</option>
+          <option value="inconclusive">Inconclusive</option>
+        </select>
+        <input class="sm lg-agent" data-alert="${esc(a.hash)}" placeholder="Agent" maxlength="40" style="flex:1">
+        <button class="sm secondary lg-resolve" data-alert="${esc(a.hash)}">Record ground check</button>
+      </div>
+    </div>`).join('') : '<div class="muted small">No open alerts.</div>';
+
+  box.innerHTML = `
+    <div class="muted small" style="display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin-bottom:var(--s3)">
+      <span>ID:</span><code class="mono">${esc(parcel.id)}</code>
+      <span>Owner:</span><span>${esc(parcel.owner || '—')}</span>
+      <span>Area:</span><span>${parcel.areaHa} ha · ${esc(parcel.source)}</span>
+    </div>
+    <div class="section-head"><h2>Open alerts</h2></div>
+    ${alertsHtml}
+    <div class="section-head" style="margin-top:var(--s4)"><h2>Run a change check</h2></div>
+    <p class="muted small">Paste a satellite observation (the parsed Sentinel-1/2 result from a manual Earth Engine run) as JSON.</p>
+    <textarea id="lg-obs" rows="4" placeholder='{ "ndvi": { "dropPct": 0.4 }, "sar": { "backscatterChangeDb": 4 }, "newBuildings": 1, "cloudFraction": 0.3 }'></textarea>
+    <div class="row" style="margin-top:var(--s2)"><button id="lg-watch" class="primary sm">Run check</button><span id="lg-watch-msg" class="muted small"></span></div>
+    <div class="section-head" style="margin-top:var(--s4)"><h2>Evidence trail <span class="badge">${(evidence || []).length}</span></h2></div>
+    <div class="list">${(evidence || []).slice().reverse().map(e => `
+      <div class="item" style="cursor:default"><div class="lead"><strong>${esc(e.type)}</strong><span class="sub">${esc(when(e.ts))} · ${esc(e.hash.slice(0, 12))}…</span></div></div>`).join('')}</div>`;
+
+  box.querySelectorAll('.lg-resolve').forEach(b => b.addEventListener('click', async () => {
+    const alertHash = b.dataset.alert;
+    const verdict = box.querySelector(`.lg-verdict[data-alert="${alertHash}"]`)?.value;
+    const agent = box.querySelector(`.lg-agent[data-alert="${alertHash}"]`)?.value.trim() || null;
+    const r2 = await lg(`parcel/${encodeURIComponent(id)}/ground-check`, { method: 'POST', body: { alertHash, verdict, agent } });
+    if (r2.ok) { toast('Ground check recorded.'); openParcel(id); loadLandguard(); } else fail(r2);
+  }));
+
+  $('#lg-watch')?.addEventListener('click', async () => {
+    const msg = $('#lg-watch-msg');
+    let observation;
+    try { observation = JSON.parse($('#lg-obs').value); }
+    catch { if (msg) msg.textContent = 'That is not valid JSON.'; return; }
+    const r2 = await lg(`parcel/${encodeURIComponent(id)}/watch`, { method: 'POST', body: { observation } });
+    if (r2.ok) {
+      const e = r2.json.evaluation;
+      if (msg) msg.textContent = e.alert ? `Alert raised: ${e.severity} severity (${e.signals.length} signal${e.signals.length === 1 ? '' : 's'}).` : 'No change — nothing to flag.';
+      openParcel(id); loadLandguard();
+    } else { if (msg) msg.textContent = r2.json?.message || r2.json?.error || 'Check failed.'; }
+  });
 }
 
 /* ══════════════════════════════════════════════

@@ -12,6 +12,7 @@ Scaffolding for the Land Security direction described in
 | `changewatch.mjs` | **done (core)** — change-signal evaluation + alert decision (NDVI/NDBI/SAR/new-building, cloud-aware, ground-check gated). The Earth Engine fetch is injected, so this is the pure, testable core; the EE script that produces the observation is still to build. |
 | `evidence.mjs` | **done** — per-parcel tamper-evident hash-chained log (onboard → baseline → observation → alert → ground-check), parcels reconstructed from the chain, field-verdict dataset (`labelledAlerts`), optional JSONL persistence. |
 | server API (in `../server.mjs`) | **done** — operator-gated `/api/landguard/*`: onboard a parcel (boundary array **or** typed `coordinatesText`), list, detail+evidence, `POST .../watch` (evaluates a posted observation — EE run manually in the MVP), `POST .../ground-check`. Persists to `<dataDir>/landguard.jsonl`. |
+| operator console (`../../console.html` + `console.js`) | **done** — a **Land Guard** tab: onboard from typed corners, list parcels with open-alert badges, open a parcel to run a change check (paste an observation), resolve alerts with a verdict, and read the evidence trail. |
 | `*.test.mjs` + `../landguard-api.test.mjs` | tests (parcel: 5, changewatch: 8, evidence: 7, API: 1 end-to-end) |
 
 Everything else below is planned, not built.
