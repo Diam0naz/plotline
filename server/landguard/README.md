@@ -8,15 +8,16 @@ Scaffolding for the Land Security direction described in
 
 | File | State |
 |------|-------|
-| `parcel.mjs` | **scaffolded** — Parcel model, boundary validation, stable id. Survey‑plan (Minna→WGS84) import is a deliberate stub. |
-| `parcel.test.mjs` | tests for the implemented parts |
+| `parcel.mjs` | **done (core)** — Parcel model, boundary validation, stable id. Survey‑plan (Minna→WGS84) import is a deliberate stub. |
+| `changewatch.mjs` | **done (core)** — change-signal evaluation + alert decision (NDVI/NDBI/SAR/new-building, cloud-aware, ground-check gated). The Earth Engine fetch is injected, so this is the pure, testable core; the EE script that produces the observation is still to build. |
+| `*.test.mjs` | tests for the implemented parts (parcel: 5, changewatch: 8) |
 
 Everything else below is planned, not built.
 
 ## Task → file map (from the roadmap's "suggested next tasks")
 
 1. **Parcel model + survey‑plan import** → `parcel.mjs` *(model done; `importSurveyPlan` stubbed — needs a verified proj4/pyproj Minna EPSG:2639x → WGS84 transform, tested against known beacons)*.
-2. **Change detection** → `changewatch.mjs` — an Earth Engine S1+S2 script (NDVI drop, NDBI rise, SAR backscatter change) for one parcel → JSON result. Keep the EE call out of this process; this module shapes the request and parses the result.
+2. **Change detection** → `changewatch.mjs` *(decision logic done)*. `evaluateChange(observation)` turns a parsed S1+S2 observation (NDVI drop, NDBI rise, SAR change, new-building count, cloud fraction) into signals + a severity + a ground-check-gated alert; `watchParcel(parcel, fetchObservation)` injects the fetch. **Still to build:** the Earth Engine script that produces the `observation` for a parcel's boundary + window (needs network + EE auth).
 3. **Alert PDF** → `alert-pdf.mjs` — before/after imagery, change polygons, the parcel's ledger hash.
 4. **WhatsApp hook** → `notify.mjs` — stub first (log the payload), then a provider.
 5. **Ground‑verification flow** → app side + `evidence.mjs` — link a field agent's geotagged photos to an alert in the hash‑chained evidence log.
