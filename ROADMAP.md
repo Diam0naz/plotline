@@ -49,7 +49,7 @@ Plotline's own README "Next steps" + "Limits to be honest about" are already a b
 ### Phase 1 — Make the ledger truly immutable (the gem) · smallest, highest integrity
 - Periodically publish the registry log **head hash** to a public, operator‑uneditable target (Solana memo is the planned target; any public, append‑only surface works).
 - **Public verifier:** check the local hash‑chain against the anchored head; surface "last anchored at height / tx" in the reconcile and log views.
-- Harden the anchor endpoint: make `ANCHOR_API_KEY` auth the **default** (not optional), keep per‑IP quotas.
+- ✅ Harden the anchor endpoint: writes are now **closed by default** — `POST /api/anchor` requires `ANCHOR_API_KEY` (Bearer) **and** a device signature over `{root,count}` (the key gates access; the signature attributes each entry to the identity that sealed the batch, stored alongside the hash so the chain format stays backward‑compatible). With no key configured the endpoint refuses writes (reads stay public); `ANCHOR_ALLOW_OPEN=1` is a development‑only escape hatch. Per‑IP quotas kept. *(done on `feat/onchain`)*
 - *Deliverable:* anyone can verify the registry's history wasn't rewritten, against an external source — an honest "on‑chain" story with no tokens.
 
 ### Phase 2 — Verification & key integrity · closes real honesty gaps

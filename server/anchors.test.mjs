@@ -4,7 +4,10 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AnchorReceipts, verifyAnchors } from './anchors.mjs';
-import { createApp } from './server.mjs';
+
+// Run anchor writes in open development mode (closed by default otherwise).
+process.env.ANCHOR_ALLOW_OPEN = '1';
+const { createApp } = await import('./server.mjs');
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'anchors-'));
 const r = (seq, hash, over = {}) => ({ seq, hash, mode: 'live', ts: '2026-11-26T00:00:00.000Z', ...over });
