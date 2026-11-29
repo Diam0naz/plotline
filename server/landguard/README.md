@@ -1,0 +1,30 @@
+# server/landguard — Land Guard & Farm Verify groundwork
+
+Scaffolding for the Land Security direction described in
+[`../../docs/ROADMAP-landguard.md`](../../docs/ROADMAP-landguard.md). Zero‑dependency
+`.mjs`, offline‑first and hash‑chained like the rest of `server/`.
+
+## Status
+
+| File | State |
+|------|-------|
+| `parcel.mjs` | **scaffolded** — Parcel model, boundary validation, stable id. Survey‑plan (Minna→WGS84) import is a deliberate stub. |
+| `parcel.test.mjs` | tests for the implemented parts |
+
+Everything else below is planned, not built.
+
+## Task → file map (from the roadmap's "suggested next tasks")
+
+1. **Parcel model + survey‑plan import** → `parcel.mjs` *(model done; `importSurveyPlan` stubbed — needs a verified proj4/pyproj Minna EPSG:2639x → WGS84 transform, tested against known beacons)*.
+2. **Change detection** → `changewatch.mjs` — an Earth Engine S1+S2 script (NDVI drop, NDBI rise, SAR backscatter change) for one parcel → JSON result. Keep the EE call out of this process; this module shapes the request and parses the result.
+3. **Alert PDF** → `alert-pdf.mjs` — before/after imagery, change polygons, the parcel's ledger hash.
+4. **WhatsApp hook** → `notify.mjs` — stub first (log the payload), then a provider.
+5. **Ground‑verification flow** → app side + `evidence.mjs` — link a field agent's geotagged photos to an alert in the hash‑chained evidence log.
+6. **Farm Verify** → `farmverify.mjs` — forest‑loss‑since‑2020‑12‑31 check on a plot polygon → per‑plot pass/flag.
+
+## Design rules
+
+- **A boundary is only trusted in WGS84.** A survey‑plan import must transform first, and a bad transform is worse than none — never ship an unverified one.
+- **No alert is "confirmed" without a ground check.** Satellite signals (10 m, cloud, false positives) are evidence, not proof — mirror how the carbon side treats NDVI/fire.
+- **Everything of record is hash‑chained.** Baselines, alerts and verification photos go in the evidence log the same way field records do, so the trail is tamper‑evident.
+- **The moat is the labelled‑alert dataset.** Capture each field agent's true/false verdict on every alert from day one.
