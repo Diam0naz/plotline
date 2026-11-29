@@ -81,52 +81,94 @@
 // Zanne et al. (2009). Global wood density database. Dryad.
 //   doi:10.5061/dryad.234
 //
-// ── SCAFFOLD (not yet wired to submissions) ────────────────────────────────
-//
-// export const IPCC_ROOT_SHOOT = Object.freeze({
-//   'tropical_moist_broadleaf': 0.37,
-//   'tropical_dry_broadleaf':   0.56,
-//   'tropical_montane':         0.27,
-//   'subtropical_moist':        0.37,
-// });
-//
-// export const IPCC_CARBON_FRACTION = 0.47; // dimensionless, all forest types
-// export const CO2_C_RATIO = 44 / 12;       // 3.6667
-//
-// /**
-//  * Estimate aboveground biomass for one tree using the Chave et al. 2014
-//  * pantropical allometric equation (Eq. 7).
-//  *
-//  * @param {number} woodDensity_g_cm3 - species wood density (g/cm³)
-//  * @param {number} dbh_cm            - diameter at breast height (cm)
-//  * @param {number} height_m          - total tree height (m)
-//  * @returns {number} AGB in kg dry matter
-//  */
-// export function chaveAGB(woodDensity_g_cm3, dbh_cm, height_m) {
-//   return 0.0673 * Math.pow(woodDensity_g_cm3 * dbh_cm ** 2 * height_m, 0.976);
-// }
-//
-// /**
-//  * Compute kg CO₂e sequestered by one tree from allometric inputs.
-//  *
-//  * @param {number} woodDensity_g_cm3
-//  * @param {number} dbh_cm
-//  * @param {number} height_m
-//  * @param {string} forestType - key into IPCC_ROOT_SHOOT
-//  * @returns {number} kg CO₂e
-//  */
-// export function treeCO2e(woodDensity_g_cm3, dbh_cm, height_m, forestType) {
-//   const agb = chaveAGB(woodDensity_g_cm3, dbh_cm, height_m);
-//   const r   = IPCC_ROOT_SHOOT[forestType] ?? IPCC_ROOT_SHOOT['tropical_moist_broadleaf'];
-//   const bgb = agb * r;
-//   return (agb + bgb) * IPCC_CARBON_FRACTION * CO2_C_RATIO;
-// }
-//
-// To wire this in:
-//   1. Collect DBH and height measurements in the survival record body.
-//   2. Replace `kgCO2ePerTreeYear` in METHODOLOGIES with a per-submission call
-//      to treeCO2e() using the measured species, DBH and height deltas.
-//   3. Store the computed factor in the issuance event so it is reproducible.
+// ── LIVE allometric biomass (Chave et al. 2014) ────────────────────────────
+// Used by the DEMO-AGROFORESTRY-2 methodology below. Still demo-grade: the wood
+// densities are approximate species means and the baseline is a modelled
+// counterfactual, not a field-sampled one. But the maths is the real maths.
+
+export const IPCC_ROOT_SHOOT = Object.freeze({
+  tropical_moist_broadleaf: 0.37,
+  tropical_dry_broadleaf: 0.56,
+  tropical_montane: 0.27,
+  subtropical_moist: 0.37,
+});
+export const IPCC_CARBON_FRACTION = 0.47; // dimensionless, all forest types
+export const CO2_C_RATIO = 44 / 12;       // 3.6667, molecular weight CO₂:C
+
+// Wood density (g/cm³) — demo lookups from the Global Wood Density Database
+// (Zanne et al. 2009; doi:10.5061/dryad.234). Approximate species means for
+// common Nigerian agroforestry trees; replace with audited species + region
+// values before any real use.
+export const WOOD_DENSITY = Object.freeze({
+  gmelina: 0.42, cashew: 0.49, mango: 0.52, teak: 0.58, moringa: 0.26,
+  citrus: 0.56, leucaena: 0.64, acacia: 0.65, neem: 0.60, cassia: 0.60,
+});
+export const DEFAULT_WOOD_DENSITY = 0.57; // pantropical fallback for unknown species
+
+export function woodDensity(species) {
+  const key = String(species ?? '').trim().toLowerCase();
+  return Object.hasOwn(WOOD_DENSITY, key) ? WOOD_DENSITY[key] : DEFAULT_WOOD_DENSITY;
+}
+
+/**
+ * Aboveground biomass for one tree — Chave et al. (2014) Eq. 7 (pantropical):
+ *   AGB (kg) = 0.0673 × (ρ · D² · H) ^ 0.976
+ * Returns 0 for non-positive inputs so a missing measurement never mints credits.
+ */
+export function chaveAGB(woodDensity_g_cm3, dbh_cm, height_m) {
+  if (!(woodDensity_g_cm3 > 0 && dbh_cm > 0 && height_m > 0)) return 0;
+  return 0.0673 * Math.pow(woodDensity_g_cm3 * dbh_cm ** 2 * height_m, 0.976);
+}
+
+/**
+ * Standing CO₂e (kg) for one measured tree: AGB → +BGB (root:shoot) → carbon
+ * fraction → CO₂ equivalent.
+ * @param {{species?:string, dbh:number, height:number}} tree
+ * @param {string} forestType  key into IPCC_ROOT_SHOOT
+ */
+export function treeCO2e({ species, dbh, height } = {}, forestType = 'tropical_moist_broadleaf') {
+  const agb = chaveAGB(woodDensity(species), dbh, height);
+  const r = IPCC_ROOT_SHOOT[forestType] ?? IPCC_ROOT_SHOOT.tropical_moist_broadleaf;
+  return (agb + agb * r) * IPCC_CARBON_FRACTION * CO2_C_RATIO;
+}
+
+/**
+ * Convert a verified submission to kg CO₂e under its methodology, returning a
+ * reproducible breakdown so an issuance can be audited and replayed.
+ *
+ * - Fixed methodologies (v0/v1): estAlive × kgCO2ePerTreeYear.
+ * - Allometric (v2): the mean NET standing CO₂e of the live measured sample
+ *   (gross per tree minus a matched-baseline counterfactual), scaled to the
+ *   estimated living population, then a conservativeness deduction.
+ *
+ * @param {object} method   a METHODOLOGIES entry
+ * @param {{estAlive?:number, survival?:object}} input
+ */
+export function estimateCO2e(method, { estAlive = 0, survival = {} } = {}) {
+  const biomass = method.biomass ?? { model: 'fixed' };
+  if (biomass.model === 'allometric') {
+    const ft = biomass.forestType;
+    const trees = Array.isArray(survival.trees) ? survival.trees : [];
+    const live = trees.filter((t) => t && t.alive);
+    const grossMean = live.length ? live.reduce((a, t) => a + treeCO2e(t, ft), 0) / live.length : 0;
+    const baselinePerTree = treeCO2e(biomass.baselineTree, ft);
+    const netMean = Math.max(0, grossMean - baselinePerTree);
+    const c = biomass.conservativeness ?? 0;
+    const kgCO2e = netMean * estAlive * (1 - c);
+    return {
+      model: 'allometric', kgCO2e, liveSample: live.length,
+      grossMeanKgPerTree: grossMean, baselineKgPerTree: baselinePerTree,
+      netMeanKgPerTree: netMean, conservativeness: c, estAlive,
+    };
+  }
+  const factor = method.kgCO2ePerTreeYear ?? 0;
+  return { model: 'fixed', kgCO2e: estAlive * factor, factor, estAlive };
+}
+
+// A credit is one tonne, rounded down (conservative).
+export function creditsFromKg(kgCO2e) {
+  return Math.floor((kgCO2e ?? 0) / 1000);
+}
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const CURRENCY = 'NGN';
@@ -175,6 +217,31 @@ export const METHODOLOGIES = Object.freeze({
       dynamic: true,
     }),
   }),
+  'DEMO-AGROFORESTRY-2': Object.freeze({
+    ...SHARED,
+    id: 'DEMO-AGROFORESTRY-2',
+    version: 3,
+    // Credits come from MEASURED biomass, not a flat factor: each survival-sample
+    // tree carries species, DBH and height, and the registry runs the Chave 2014
+    // allometry per tree. No flat tree-year factor applies.
+    activityUnit: 'measured living tree',
+    kgCO2ePerTreeYear: null,
+    bufferPct: 15,
+    biomass: Object.freeze({
+      model: 'allometric',
+      equation: 'Chave et al. 2014, Eq. 7 (pantropical moist)',
+      forestType: 'tropical_moist_broadleaf',
+      conservativeness: 0.15, // VCS VMD0055-style uncertainty deduction
+      // The matched-baseline counterfactual, subtracted per enrolled tree (demo).
+      baselineTree: Object.freeze({ species: 'default', dbh: 3, height: 2 }),
+    }),
+    baseline: Object.freeze({
+      id: 'baseline:ng-agroforestry-measured-2026',
+      description: 'Matched unenrolled plots: the per-tree standing CO₂e of the counterfactual (demo DBH 3 cm / height 2 m) is subtracted from each measured enrolled tree, then a 15% conservativeness deduction is applied.',
+      matchedPlots: 12,
+      dynamic: true,
+    }),
+  }),
 });
 
 export const CURRENT_METHODOLOGY_ID = 'DEMO-AGROFORESTRY-1';
@@ -194,6 +261,7 @@ export function publicMethodologies() {
     baselineId: m.baseline.id,
     baselineDescription: m.baseline.description,
     kgCO2ePerTreeYear: m.kgCO2ePerTreeYear,
+    biomassModel: m.biomass?.model ?? 'fixed',
     bufferPct: m.bufferPct,
     current: m.id === CURRENT_METHODOLOGY_ID,
   }));

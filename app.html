@@ -775,11 +775,18 @@
 
     <div id="tr-step-2" class="card stack">
       <h2>2. Survival check</h2>
-      <p class="muted small">Count a sample of the trees you planted, then how many are alive.</p>
+      <p class="muted small">Measure a sample of your trees. For each one record its species, trunk diameter (DBH, at about chest height) and height, and whether it is alive. These measurements set the carbon estimate — no guesses.</p>
       <div class="grid2">
-        <label>Trees sampled<input id="tr-sample" type="number" min="1" step="1" inputmode="numeric"></label>
-        <label>Alive<input id="tr-alive" type="number" min="0" step="1" inputmode="numeric"></label>
+        <label>Species<select id="tr-m-species"></select></label>
+        <label>Status<select id="tr-m-alive"><option value="1">Alive</option><option value="0">Dead</option></select></label>
       </div>
+      <div class="grid2">
+        <label>Diameter DBH (cm)<input id="tr-m-dbh" type="number" min="0" step="0.1" inputmode="decimal" placeholder="e.g. 6.5"></label>
+        <label>Height (m)<input id="tr-m-height" type="number" min="0" step="0.1" inputmode="decimal" placeholder="e.g. 4.2"></label>
+      </div>
+      <button id="tr-m-add" class="secondary wide">Add tree to sample</button>
+      <div id="tr-m-tally" class="muted small" aria-live="polite"></div>
+      <div id="tr-m-list" class="list"></div>
       <button id="tr-surv-btn" class="primary wide">Save survival check</button>
     </div>
 

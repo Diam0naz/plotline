@@ -67,8 +67,9 @@ test('methodology: each submission records its version and baseline', async () =
     const market = await a.call('/api/registry/market');
     assert.equal(market.json.methodologyVersion, 2);
     assert.equal(market.json.baselineId, 'baseline:ng-agroforestry-demo-2026');
-    assert.equal(market.json.methodologies.length, 2);
+    assert.equal(market.json.methodologies.length, 3);
     assert.ok(market.json.methodologies.some((m) => m.id === 'DEMO-AGROFORESTRY-0' && m.current === false));
+    assert.ok(market.json.methodologies.some((m) => m.id === 'DEMO-AGROFORESTRY-2' && m.biomassModel === 'allometric'));
 
     const slots = await a.call('/api/registry/submissions', { token: 'op' });
     assert.equal(slots.json.submissions.find((s) => s.subId === current.subId).methodology, 'DEMO-AGROFORESTRY-1');
@@ -80,6 +81,54 @@ test('methodology: each submission records its version and baseline', async () =
     assert.equal(refused.status, 400);
     assert.equal(refused.json.error, 'unknown_methodology');
   } finally { await a.close(); }
+});
+
+test('allometric methodology (v2): credits come from measured biomass, and the breakdown replays', async () => {
+  let a = await boot();
+  let b = null;
+  try {
+    const verifier = await addVerifier(a.call);
+
+    // Measurements are required: the same plot without them is rejected under v2.
+    const farmerX = await makeFarmer();
+    const subX = await makeSubmission(farmerX, { polygon: square(9.9, 8.9, 300), trees: 6000, sample: 60, alive: 51 });
+    const rX = await a.call('/api/submit', { method: 'POST', body: { ...subX, methodologyId: 'DEMO-AGROFORESTRY-2' } });
+    assert.equal(rX.json.status, 'rejected', JSON.stringify(rX.json));
+    assert.ok(rX.json.checks.hard.some((c) => c.code === 'measurements_required'), JSON.stringify(rX.json.checks));
+
+    // With per-tree measurements (gmelina, 8 cm / 5 m; 51 of 60 alive → 5,100 living trees):
+    const { issuance, subId } = await submitAndApprove(a.call, verifier, {
+      methodologyId: 'DEMO-AGROFORESTRY-2',
+      measure: { species: 'gmelina', dbh: 8, height: 5 },
+    });
+    assert.equal(issuance.methodology, 'DEMO-AGROFORESTRY-2');
+    assert.equal(issuance.methodologyVersion, 3);
+    assert.equal(issuance.units, 75, 'measured biomass → 75 tСО₂e (not the flat-factor 91)');
+    assert.equal(issuance.bufferUnits, 11, '15% buffer withheld');
+    assert.equal(issuance.kgCO2e, issuance.units * 1000, 'one credit is one tonne');
+
+    // The biomass breakdown is stored for audit.
+    assert.equal(issuance.estimate.model, 'allometric');
+    assert.equal(issuance.estimate.liveSample, 51);
+    assert.ok(Math.abs(issuance.estimate.netMeanKgPerTree - 17.4439) < 1e-2);
+    assert.equal(issuance.estimate.conservativeness, 0.15);
+
+    // Replay from the log in a fresh process view: the breakdown survives.
+    const dir = a.dir;
+    await a.close();
+    a = null;
+    b = await boot(dir);
+    const lots = (await b.call('/api/registry/market')).json.lots;
+    const lot = lots.find((l) => l.id === issuance.id);
+    assert.ok(lot, 'issuance replays');
+    const slots = await b.call('/api/registry/submissions', { token: 'op' });
+    const sub = slots.json.submissions.find((s) => s.subId === subId);
+    assert.equal(sub.estimate.model, 'allometric');
+    assert.equal(sub.estimate.estAlive, 5100);
+  } finally {
+    if (a) await a.close().catch(() => {});
+    if (b) await b.close().catch(() => {});
+  }
 });
 
 test('buffer and reversal: unsold serials are cancelled and the books still balance', async () => {
