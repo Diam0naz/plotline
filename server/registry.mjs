@@ -4,7 +4,7 @@
 // SIMULATED: issuance is not a registered carbon credit and payouts go to a sandbox.
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { canonical, fingerprint, hashBody, verifySig } from '../core.js';
+import { canonical, cleanPractices, fingerprint, hashBody, verifySig } from '../core.js';
 import { ChainLog, verifyEvents } from './chainlog.mjs';
 import { runChecks } from './checks.mjs';
 import { cleanFireEvidence } from './fire.mjs';
@@ -60,6 +60,7 @@ export class Registry {
     this.nextSerial = 1;
     this.renewals = new Map(); // renewalId -> renewal record
     this.disputes = new Map(); // disputeId -> buyer dispute over sold credits
+    this.practiceLogs = new Map(); // practiceId -> season practice log, verifier-vetted
   }
 
   // ---------- replay: the only place state changes ----------
@@ -109,6 +110,17 @@ export class Registry {
           iss.reversed = (iss.reversed ?? 0) + d.units;
           iss.bufferReversed = (iss.bufferReversed ?? 0) + bufRetired;
           iss.cancellations = [...(iss.cancellations ?? []), { from: d.from, to: d.to, reason: d.reason, at: e.ts }];
+        }
+        break;
+      }
+      case 'practice_submitted':
+        this.practiceLogs.set(d.practiceId, { ...d, status: 'pending', submittedAt: e.ts });
+        break;
+      case 'practice_decided': {
+        const log = this.practiceLogs.get(d.body.practiceId);
+        if (log) {
+          log.status = d.body.decision === 'approve' ? 'approved' : 'rejected';
+          log.decision = { by: d.body.verifierId, decision: d.body.decision, note: d.body.note, ts: d.body.ts, sig: d.sig };
         }
         break;
       }
@@ -384,6 +396,71 @@ export class Registry {
       return { ok: true, status: 'approved', issuance };
     }
     return { ok: true, status: 'rejected' };
+  }
+
+  // ---------- 2a. season practice logs: farmer submits, a verifier vets ----------
+  // A farmer's ticked soil practices for a season are not accepted on self-report; they
+  // enter a 'pending' state and only count once a verifier signs an approval — the same
+  // trust model as a tree submission, minus the credits.
+  async submitPractice({ record, pub }) {
+    if (!record?.body || record.body.kind !== 'practice' || !pub || typeof pub !== 'object') {
+      return fail('bad_shape', 'Send one signed practice record and your public key');
+    }
+    const b = record.body;
+    const fp = await fingerprint(pub);
+    if ((await hashBody(b)) !== record.hash) return fail('bad_hash', 'Record does not match its hash');
+    if (!(await verifySig(record.hash, record.sig, pub))) return fail('bad_signature', 'Record was not signed by this key');
+    if (b.signer !== fp) return fail('wrong_signer', 'Record names a different signer');
+    const practices = cleanPractices(b.data?.practices);
+    if (!practices.length) return fail('no_practices', 'Tick at least one known practice');
+    const season = Number.isInteger(b.data?.season) ? b.data.season : new Date(b.ts).getUTCFullYear();
+    const practiceId = `PRC-${sha(record.hash).slice(0, 12)}`;
+    const existing = this.practiceLogs.get(practiceId);
+    if (existing) return { ok: true, duplicate: true, practiceId, status: existing.status };
+    this.emit('practice_submitted', {
+      practiceId, fp, pub, farmId: b.farmId ?? null, practices, season,
+      note: b.data?.note ? String(b.data.note).slice(0, 200) : null, recordHash: record.hash,
+    });
+    return { ok: true, practiceId, status: 'pending' };
+  }
+
+  async decidePractice({ practiceId, verifierId, decision, note = '', ts, sig }) {
+    const log = this.practiceLogs.get(practiceId);
+    const vkey = this.verifiers[verifierId];
+    if (!log) return fail('unknown_practice', 'No such practice log');
+    if (!vkey) return fail('unknown_verifier', 'This verifier is not on the registry\'s approved list');
+    if (log.status !== 'pending') return fail('already_decided', `Practice log is already ${log.status}`);
+    if (!['approve', 'reject'].includes(decision)) return fail('bad_decision', 'Decision must be approve or reject');
+    if ((await fingerprint(vkey)) === log.fp) return fail('self_verification', 'A farmer cannot verify their own practice log');
+    const accred = this.verifiersAccred?.get(verifierId);
+    if (accred?.revoked) {
+      return fail('verifier_accreditation_revoked', `Verifier ${verifierId} accreditation was revoked. Re-accredit before accepting decisions.`);
+    }
+    if (accred && !accred.revoked && accred.expiresAt && new Date(accred.expiresAt) < this.now()) {
+      return fail('verifier_accreditation_expired', `Verifier ${verifierId} accreditation expired at ${accred.expiresAt}.`);
+    }
+    const body = { practiceId, decision, note: String(note).slice(0, 500), verifierId, ts };
+    const hash = await hashBody(body);
+    if (!(await verifySig(hash, sig, vkey))) return fail('bad_signature', 'Decision signature does not match the verifier key');
+    this.emit('practice_decided', { body, hash, sig });
+    return { ok: true, status: decision === 'approve' ? 'approved' : 'rejected' };
+  }
+
+  publicPractice(p) {
+    return {
+      practiceId: p.practiceId, farmerKey: p.fp, farmId: p.farmId ?? null,
+      practices: p.practices, season: p.season, note: p.note ?? null,
+      status: p.status, submittedAt: p.submittedAt, recordHash: p.recordHash,
+      decision: p.decision ? { by: p.decision.by, decision: p.decision.decision, note: p.decision.note, ts: p.decision.ts, sig: p.decision.sig } : null,
+    };
+  }
+
+  practicesList() {
+    return [...this.practiceLogs.values()].map((p) => this.publicPractice(p));
+  }
+
+  practicesForFarmer(fp) {
+    return [...this.practiceLogs.values()].filter((p) => p.fp === fp).map((p) => this.publicPractice(p));
   }
 
   // ---------- 2b. verifier accreditation: logged, replayable, anchorable ----------
@@ -863,6 +940,7 @@ export class Registry {
     return {
       farmerKey: fp, payoutTo: f ? f.masked : null, cooldownUntil: f?.cooldownUntil ?? null,
       submissions: subs,
+      practices: this.practicesForFarmer(fp),
       paidKobo: pays.filter((p) => p.status === 'paid').reduce((a, p) => a + p.amountKobo, 0),
       heldKobo: pays.filter((p) => p.status === 'held').reduce((a, p) => a + p.amountKobo, 0),
       payouts: pays.map(({ id, orderId, amountKobo, status, reason, ref, to }) => ({ id, orderId, amountKobo, status, reason, ref, to })),

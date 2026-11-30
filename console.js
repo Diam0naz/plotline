@@ -178,6 +178,7 @@ function activatePanel(id) {
   $$('.cnav button').forEach((b) => b.classList.toggle('on', b.dataset.p === id));
   $$('.panel').forEach((p) => p.classList.toggle('active', p.id === 'p-' + id));
   if (id === 'log') renderLog();
+  if (id === 'practices') loadPractices();
   if ((id === 'queue' || id === 'verify') && map) setTimeout(() => map.invalidateSize(), 50);
 }
 
@@ -451,6 +452,52 @@ async function decide(s, action) {
   const r = await api('decide', { method: 'POST', body: { ...body, sig } });
   if (r.ok) { toast(`Submission ${action}d.`); loadAll(); selected = null; }
   else { if (msg) msg.textContent = ''; fail(r); }
+}
+
+/* ══════════════════════════════════════════════
+   SEASON PRACTICE LOGS  (verifier vets what a farmer ticked)
+══════════════════════════════════════════════ */
+async function loadPractices() {
+  const r = await api('practices');
+  const box = $('#practice-list');
+  if (!box) return;
+  if (!r.ok) { box.innerHTML = '<div class="muted small">Could not load practice logs.</div>'; return; }
+  const all = r.json.practices || [];
+  const pending = all.filter((p) => p.status === 'pending');
+  const decided = all.filter((p) => p.status !== 'pending').slice(0, 20);
+  const row = (p) => {
+    const badge = p.status === 'pending' ? '<span class="badge ok">pending</span>'
+      : p.status === 'approved' ? '<span class="badge good">approved</span>'
+      : '<span class="badge bad">rejected</span>';
+    const actions = p.status === 'pending'
+      ? `<div class="row" style="margin-top:var(--s2);gap:var(--s2)">
+           <button class="sm secondary prac-approve" data-id="${esc(p.practiceId)}">Approve</button>
+           <button class="sm danger prac-reject" data-id="${esc(p.practiceId)}">Reject</button>
+         </div>` : '';
+    return `<div class="item" style="display:block;cursor:default">
+      <div class="row" style="justify-content:space-between;align-items:center"><strong>${esc(C.practiceSummary(p.practices))}</strong>${badge}</div>
+      <div class="muted small">${esc(p.farmerKey?.slice(0, 12))}… · season ${esc(String(p.season))} · ${esc(when(p.submittedAt))}${p.note ? ' · ' + esc(p.note) : ''}</div>
+      ${actions}</div>`;
+  };
+  box.innerHTML = (pending.length || decided.length)
+    ? pending.map(row).join('') + decided.map(row).join('')
+    : '<div class="muted small">No practice logs yet.</div>';
+  box.querySelectorAll('.prac-approve').forEach((b) => b.addEventListener('click', () => decidePractice(b.dataset.id, 'approve')));
+  box.querySelectorAll('.prac-reject').forEach((b) => b.addEventListener('click', () => decidePractice(b.dataset.id, 'reject')));
+}
+$('#practice-refresh')?.addEventListener('click', () => loadPractices());
+
+async function decidePractice(practiceId, action) {
+  if (!V) { toast('No verifier key — cannot sign.'); return; }
+  const verifierId = session?.role === 'verifier' ? session.username : null;
+  if (!verifierId) { toast('Sign in with a verifier account to sign decisions.'); return; }
+  const bind = await authApi('verifier-key', { method: 'POST', body: { pub: V.keys.pub } });
+  if (!bind.ok) { fail(bind); return; }
+  const body = { practiceId, decision: action, note: '', verifierId, ts: new Date().toISOString() };
+  const { sig } = await C.signBody(body, V.keys.priv);
+  const r = await api('practice/decide', { method: 'POST', body: { ...body, sig } });
+  if (r.ok) { toast(`Practice log ${action}d.`); loadPractices(); }
+  else fail(r);
 }
 
 /* ── Fire check ── */

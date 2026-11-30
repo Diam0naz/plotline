@@ -798,6 +798,10 @@ export function createApp({ dataDir = join(ROOT, 'data'), now = () => new Date()
     if (get && path === '/api/registry/renewals') {
       return send(res, 200, { renewals: registry.renewalsList() });
     }
+    if (get && path === '/api/registry/practices') {
+      if (!isVerifier(req)) return send(res, 401, { error: 'operator token, or a signed-in verifier, required' });
+      return send(res, 200, { practices: registry.practicesList().reverse() });
+    }
 
     // ----- public writes that are protected by signatures and rate limits -----
     if (post && path === '/api/submit') {
@@ -816,6 +820,25 @@ export function createApp({ dataDir = join(ROOT, 'data'), now = () => new Date()
       const result = await registry.decide(data ?? {});
       if (result.ok) await cache?.invalidate();
       if (result.ok) logEvent('decision', { verifier: data?.verifierId ?? null, submission: data?.subId ?? null, decision: data?.decision ?? null });
+      return answer(res, result);
+    }
+
+    // ── Season practice log: farmer submits (signed), a verifier vets (signed) ──
+    if (post && path === '/api/registry/practice') {
+      if (limited(ip, 'submit', SUBMIT_RATE)) return send(res, 429, { error: 'too many submissions, try again shortly' });
+      const data = await jsonBody(req, res, 8192);
+      if (data === undefined) return;
+      const result = await registry.submitPractice(data ?? {});
+      if (result.ok) await cache?.invalidate();
+      return answer(res, result, 201);
+    }
+    if (post && path === '/api/registry/practice/decide') {
+      if (limited(ip, 'decide', SUBMIT_RATE)) return send(res, 429, { error: 'too many requests, try again shortly' });
+      const data = await jsonBody(req, res, 4096);
+      if (data === undefined) return;
+      const result = await registry.decidePractice(data ?? {});
+      if (result.ok) await cache?.invalidate();
+      if (result.ok) logEvent('practice_decision', { verifier: data?.verifierId ?? null, practice: data?.practiceId ?? null, decision: data?.decision ?? null });
       return answer(res, result);
     }
 
