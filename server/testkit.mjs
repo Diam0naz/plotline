@@ -57,3 +57,18 @@ export async function signDecision(verifier, { subId, decision, note = '', verif
   const { sig } = await signBody(body, verifier.priv);
   return { subId, decision, note, verifierId, ts, sig, ...(fire ? { fire } : {}), hash: await hashBody(body) };
 }
+
+// A signed season practice record, the way the phone creates it.
+export async function makePracticeRecord(farmer, {
+  farmId = 'f1', practices = ['cover_crop', 'reduced_tillage'], season = 2026, note = null,
+  ts = Date.parse('2026-10-15T09:00:00Z'), pt = { lat: 9.9, lon: 8.9 },
+} = {}) {
+  const record = await rec(farmer, 'practice', farmId, pt, { practices, season, note }, ts);
+  return { record, pub: farmer.pub };
+}
+
+export async function signPracticeDecision(verifier, { practiceId, decision, note = '', verifierId = 'ver-1', ts = '2026-11-05T10:00:00.000Z' }) {
+  const body = { practiceId, decision, note, verifierId, ts };
+  const { sig } = await signBody(body, verifier.priv);
+  return { practiceId, decision, note, verifierId, ts, sig };
+}

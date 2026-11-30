@@ -360,6 +360,7 @@ body.auth-page { background: var(--surface); }
     <button data-p="log"     class="admin-tab">Audit log</button>
     <!-- Verifier tabs -->
     <button data-p="verify"  class="verifier-tab">Review queue</button>
+    <button data-p="practices" class="verifier-tab">Practice logs</button>
     <button data-p="my-decisions" class="verifier-tab">My decisions</button>
     <button data-p="market"  class="verifier-tab">Market</button>
     <button data-p="log"     class="verifier-tab">Audit log</button>
@@ -658,6 +659,15 @@ body.auth-page { background: var(--surface); }
     <section id="p-my-decisions" class="panel">
       <div class="dash-head"><div><h1>My decisions</h1><p>Every decision you have signed, with fire evidence included.</p></div></div>
       <div class="card"><div id="my-dec-list" class="list"></div></div>
+    </section>
+
+    <!-- ══ VERIFIER: Season practice logs ══ -->
+    <section id="p-practices" class="panel">
+      <div class="dash-head"><div><h1>Practice logs</h1><p>Vet the soil practices a farmer ticked for a season. Nothing a farmer self-reports counts until you sign an approval.</p></div></div>
+      <div class="card">
+        <div class="section-head"><h2>Awaiting review</h2><button id="practice-refresh" class="sm quiet">Refresh</button></div>
+        <div id="practice-list" class="list"></div>
+      </div>
     </section>
 
   </main>

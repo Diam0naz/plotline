@@ -29,7 +29,7 @@ const FLAG_TEXT = {
 
 // ---------- storage seam: IndexedDB primary, localStorage shadow ----------
 const KEY = 'plotline.v1';
-const blankState = () => ({ farms: [], records: [], batches: [], keys: null, fp: null, activeFarm: null, msisdn: '', outbox: [], sent: [], onboarded: false, ndvi: {}, rain: {} });
+const blankState = () => ({ farms: [], records: [], batches: [], keys: null, fp: null, activeFarm: null, msisdn: '', outbox: [], practiceOutbox: [], sent: [], onboarded: false, ndvi: {}, rain: {} });
 let S = blankState();
 
 // The whole app state (identity keys, farms, every signed record, satellite
@@ -1227,8 +1227,18 @@ function renderPractices(farm) {
   }
   $('#pr-save-btn').disabled = !farm;
   const logs = farm ? S.records.filter((r) => r.body.kind === 'practice' && r.body.farmId === farm.id) : [];
+  // Verification status comes from the registry (a verifier must approve what was
+  // ticked); the server view is keyed by the record's hash.
+  const vetted = new Map((treeView?.practices || []).map((p) => [p.recordHash, p]));
+  const pracBadge = (r) => {
+    const v = vetted.get(r.hash);
+    if (!v) return navigator.onLine ? '<span class="badge ok">sent for review</span>' : '<span class="badge">awaiting send</span>';
+    if (v.status === 'approved') return '<span class="badge good">verified</span>';
+    if (v.status === 'rejected') return `<span class="badge bad">rejected</span>`;
+    return '<span class="badge ok">awaiting verifier</span>';
+  };
   $('#pr-list').innerHTML = logs.length
-    ? [...logs].reverse().slice(0, 10).map((r) => `<div class="item"><span>${esc(C.practiceSummary(r.body.data.practices))}<br><span class="sub">${esc(fmtTime(r.body.ts))}${r.body.data.note ? ' · ' + esc(r.body.data.note) : ''} · ${r.batchId ? 'sealed' : 'not sealed yet'}</span></span></div>`).join('')
+    ? [...logs].reverse().slice(0, 10).map((r) => `<div class="item"><span>${esc(C.practiceSummary(r.body.data.practices))}<br><span class="sub">${esc(fmtTime(r.body.ts))}${r.body.data.note ? ' · ' + esc(r.body.data.note) : ''}</span></span>${pracBadge(r)}</div>`).join('')
     : '<div class="muted empty">No practices logged for this farm yet.</div>';
 }
 $('#pr-save-btn')?.addEventListener('click', async () => {
@@ -1237,13 +1247,31 @@ $('#pr-save-btn')?.addEventListener('click', async () => {
   const data = { practices, season: new Date().getFullYear() };
   const note = $('#pr-note').value.trim();
   if (note) data.note = note;
-  const before = S.records.length;
-  await captureTreeRecord('practice', data, $('#pr-save-btn'), 'Save practice log');
-  if (S.records.length > before) { // saved: clear the form for the next log
+  const rec = await captureTreeRecord('practice', data, $('#pr-save-btn'), 'Save practice log');
+  if (rec) { // saved: queue it for a verifier to vet, then clear the form
+    (S.practiceOutbox ??= []).push({ record: { body: rec.body, hash: rec.hash, sig: rec.sig }, pub: S.keys.pub });
+    save();
     $$('#pr-opts input').forEach((i) => { i.checked = false; });
     $('#pr-note').value = '';
+    await flushPractices();
   }
 });
+
+// Practice logs wait in their own outbox and go out when a connection returns; a
+// verifier must approve each one before it counts (it stays "awaiting verifier").
+async function flushPractices() {
+  if (!navigator.onLine || !(S.practiceOutbox?.length)) return;
+  for (const item of [...S.practiceOutbox]) {
+    try {
+      const res = await fetch('api/registry/practice', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(item) });
+      if (res.status === 429 || res.status >= 500) break; // retry later
+      S.practiceOutbox = S.practiceOutbox.filter((x) => x !== item);
+      save();
+    } catch { break; } // offline: keep the outbox
+  }
+  if (navigator.onLine) toast('Practice log sent for verification.');
+  refreshTrees();
+}
 
 async function refreshTrees() {
   if (!navigator.onLine || !S.fp) return renderTrees();
@@ -1256,16 +1284,18 @@ async function refreshTrees() {
 
 async function captureTreeRecord(kind, data, btn, label) {
   const f = activeFarm();
-  if (!f) return;
+  if (!f) return null;
   btn.disabled = true; btn.textContent = 'Getting a GPS fix…';
+  let rec = null;
   try {
     const fix = await getFix();
-    const rec = await addRecord(kind, f, fix, data);
+    rec = await addRecord(kind, f, fix, data);
     const q = rec.body.quality;
     toast(`Signed. Location quality ${q.score}/100${q.flags.length ? ' (' + q.flags.map((x) => FLAG_TEXT[x] || x).join('; ') + ')' : ''}`);
   } catch (err) { toast(err.message); }
   btn.textContent = label;
   renderAll();
+  return rec;
 }
 const wholeNumber = (id) => { const v = Number($(id).value); return Number.isInteger(v) ? v : NaN; };
 $('#tr-plant-btn').addEventListener('click', () => {
@@ -2298,7 +2328,7 @@ function netChip() {
   c.className = 'chip ok';
   c.textContent = 'offline';
 }
-window.addEventListener('online', () => { netChip(); publishBatches(); flushOutbox(); });
+window.addEventListener('online', () => { netChip(); publishBatches(); flushOutbox(); flushPractices(); });
 window.addEventListener('offline', netChip);
 
 // init() is invoked at the very end of this module, after LOCK_STORAGE and the
@@ -2624,7 +2654,7 @@ async function continueInit() {
   if (f && farmMap) farmMap.fitBounds(latlngs(f.polygon), { padding: [30, 30] });
   drawFarmMap(); walkStats(); walkButtons(); renderAll(); netChip(); updateHud();
   maybeOnboarding();
-  publishBatches(); flushOutbox();
+  publishBatches(); flushOutbox(); flushPractices();
 
   // Auto-upgrade of the service worker moved to sw-update.js (shared with the
   // landing page and console): it checks, activates and reloads automatically.
