@@ -29,10 +29,11 @@ export async function makeSubmission(farmer, {
   farmId = 'f1', name = 'Demo plot', polygon, trees = 400, sample = 40, alive = 34,
   plantTs = Date.parse('2026-06-01T09:00:00Z'), survTs = Date.parse('2026-10-01T09:00:00Z'), score = 95, flags = [],
   msisdn = '08031234567',
-  // Per-sampled-tree measurements for the allometric methodology (DEMO-AGROFORESTRY-2).
-  // `measure` generates `sample` trees (`alive` of them living); or pass `sampleTrees` directly.
-  // Omit both for the fixed methodologies, whose survival record has no measurements.
-  measure = null, sampleTrees = null,
+  // Per-sampled-tree measurements for the allometric methodology (now the default).
+  // `measure` generates `sample` trees (`alive` of them living); or pass `sampleTrees`
+  // directly. Pass `measure: null` to omit measurements (e.g. to submit under a fixed
+  // methodology, or to exercise the measurements-required rejection).
+  measure = { species: 'gmelina', dbh: 8, height: 5 }, sampleTrees = null,
 } = {}) {
   const c = { lat: (polygon[0].lat + polygon[2].lat) / 2, lon: (polygon[0].lon + polygon[2].lon) / 2 };
   const survivalData = { sampleSize: sample, alive };

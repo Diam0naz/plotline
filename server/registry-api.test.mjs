@@ -161,9 +161,10 @@ test('projects and serials: a credit belongs to a registered project and anyone 
     assert.match(ret.json.certificate.claim.statement, /retired 3 serialised tCO2e/);
     assert.equal(ret.json.certificate.tCO2e, 3);
 
-    // A project registered under one methodology version cannot host another version's submissions.
+    // A project registered under one methodology version cannot host a submission that
+    // explicitly names another version. (An omitted methodologyId takes the project's own.)
     const oldProject = await a.call('/api/registry/projects', { method: 'POST', token: 'secret-token', body: { ...project, methodologyId: 'DEMO-AGROFORESTRY-0' } });
-    const mismatch = await a.call('/api/submit', { method: 'POST', body: { ...sub, projectId: oldProject.json.project.id } });
+    const mismatch = await a.call('/api/submit', { method: 'POST', body: { ...sub, projectId: oldProject.json.project.id, methodologyId: 'DEMO-AGROFORESTRY-2' } });
     assert.equal(mismatch.json.error, 'project_methodology_mismatch');
   } finally { await a.close(); }
 });
