@@ -65,7 +65,7 @@ Plotline's own README "Next steps" + "Limits to be honest about" are already a b
 
 ### Phase 4 — Rails to real money & recognised credits · partner‑gated
 - Replace the sandbox payout with a **licensed mobile‑money partner**.
-- Pursue an NCCC‑approved verification body + recognised registry/methodology. Only **then** consider real transferability — through the accredited registry, not a bespoke NFT.
+- **Pursue two CSI (Carbon Standards International) endorsements** that map to Plotline's two halves: an **Endorsed dMRV provider** (Global Tree C‑Sink) for the measurement/data layer, and an **Endorsed C‑Sink Trader** for the buyer‑market/retirement layer. Plotline feeds + retires into CSI's Global C‑Sink Tool/Registry (which does issuance + VVB verification) rather than being its own registry. Full requirement‑by‑requirement gap analysis and path for both: **[`docs/ROADMAP-csi-endorsement.md`](docs/ROADMAP-csi-endorsement.md)**. The **Trader** endorsement is the faster first win (Plotline's serial/retirement/double‑count core is already built); the **dMRV** gate is ±10% validated accuracy + a real pilot. Real transferability comes through CSI's registry — not a bespoke NFT.
 
 ### Optional / parallel
 - A GCF self‑assessment page scoring Plotline's own compute footprint — an on‑brand honesty artifact (see §1a).
