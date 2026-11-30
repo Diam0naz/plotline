@@ -611,11 +611,23 @@
       <div id="walk-stats" class="muted small"></div>
       <div id="walk-idle" class="stack">
         <button id="walk-btn" class="primary wide lg">Walk boundary</button>
+        <button id="coords-btn" class="secondary wide">I already have the coordinates</button>
         <div class="row">
           <button id="locate-me-btn">Locate me on map</button>
           <button id="locate-farms-btn">Locate farms</button>
         </div>
       </div>
+      <form id="coords-form" class="stack hidden">
+        <label>Boundary corners — one per line, as <code>lat, lon</code>
+          <textarea id="coords-text" rows="5" placeholder="9.9034, 8.9012&#10;9.9034, 8.9031&#10;9.9051, 8.9031&#10;9.9051, 8.9012"></textarea>
+        </label>
+        <p class="muted small">For plots you've already measured (a GPS device, a survey plan, an earlier walk). These corners are <b>not GNSS-verified</b>, so the record is marked “entered by hand”.</p>
+        <div id="coords-err" class="alert-box red text-sm" role="alert" hidden></div>
+        <div class="row">
+          <button id="coords-use" type="button" class="primary">Use these corners</button>
+          <button id="coords-cancel" type="button" class="quiet">Cancel</button>
+        </div>
+      </form>
       <div id="walk-tools" class="stack hidden">
         <button id="drop-btn" class="primary wide lg">Mark corner</button>
         <div class="row">

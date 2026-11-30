@@ -262,11 +262,13 @@ export class Registry {
 
   // ---------- 1. a farmer's evidence arrives ----------
   async submit({ records, pub, msisdn, methodologyId, projectId = null }) {
-    // A submission is checked against a named methodology version, and keeps it for issuance.
-    const method = methodologyById(methodologyId ?? CURRENT_METHODOLOGY_ID);
-    if (!method) return fail('unknown_methodology', 'Unknown methodology version');
+    // A submission is checked against a named methodology version, and keeps it for
+    // issuance. When bound to a project, its methodology is the default, so the client
+    // need not know it; an explicit methodologyId must still match the project.
     const project = projectId ? this.projects.get(projectId) : null;
     if (projectId && !project) return fail('unknown_project', 'No such project');
+    const method = methodologyById(methodologyId ?? project?.methodology ?? CURRENT_METHODOLOGY_ID);
+    if (!method) return fail('unknown_methodology', 'Unknown methodology version');
     if (project && project.methodology !== method.id) return fail('project_methodology_mismatch', 'The project was registered under a different methodology version');
     if (!Array.isArray(records) || records.length !== 3 || !pub || typeof pub !== 'object') {
       return fail('bad_shape', 'Send the farm, planting and survival records with your public key');

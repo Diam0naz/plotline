@@ -59,13 +59,13 @@ Plotline's own README "Next steps" + "Limits to be honest about" are already a b
 - ✅ The key‑backup crypto now lives in `core.js` as pure, exported `encryptKeypair` / `decryptKeypair` (app.js delegates to them), with unit tests: round‑trip + still‑signs, wrong passphrase, tampered ciphertext, bad format, empty passphrase, missing key pair.
 
 ### Phase 3 — Credible measurement · what climate experts will probe
-- ✅ **Measured-biomass methodology shipped** as the versioned, opt-in `DEMO-AGROFORESTRY-2` (v3): per-tree species/DBH/height → Chave 2014 Eq. 7 AGB → IPCC root:shoot + 0.47 carbon fraction → CO₂e, net of a matched-baseline counterfactual, with a 15% conservativeness deduction. The farmer app's survival step now captures the per-tree measurements; the registry computes and stores a reproducible breakdown on each submission/issuance; `checks` rejects a v2 submission with missing/implausible measurements. The flat-factor v0/v1 stay for back-compat and remain the registry default. *(done on `feat/phase3-allometric`)*
+- ✅ **Measured-biomass methodology shipped** as the versioned, opt-in `DEMO-AGROFORESTRY-2` (v3): per-tree species/DBH/height → Chave 2014 Eq. 7 AGB → IPCC root:shoot + 0.47 carbon fraction → CO₂e, net of a matched-baseline counterfactual, with a 15% conservativeness deduction. The farmer app's survival step now captures the per-tree measurements; the registry computes and stores a reproducible breakdown on each submission/issuance; `checks` rejects a v2 submission with missing/implausible measurements. **It is now the registry default** (a project-bound submission uses its project's methodology); the flat-factor v0/v1 stay for reproducibility of past issuances and remain selectable per project. *(done on `feat/phase3-allometric`, default flip on `feat/default-measured-methodology`)*
 - This is what turns "simulated" into "accreditable."
-- **Remaining to be fully accreditable:** audited species+region wood densities (not approximate means), a field-sampled baseline (not a modelled counterfactual), and periodic re-measurement — monitoring-period renewals that re-credit the *increment* rather than standing biomass. Then flip the default methodology to the measured one.
+- **Remaining to be fully accreditable** (see "What is left" below): audited species+region wood densities, a field-sampled baseline, height estimation where height is unmeasured, per-plot uncertainty, and periodic re-measurement (monitoring-period renewals that credit the *increment*, not standing biomass).
 
 ### Phase 4 — Rails to real money & recognised credits · partner‑gated
 - Replace the sandbox payout with a **licensed mobile‑money partner**.
-- Pursue an NCCC‑approved verification body + recognised registry/methodology. Only **then** consider real transferability — through the accredited registry, not a bespoke NFT.
+- **Pursue two CSI (Carbon Standards International) endorsements** that map to Plotline's two halves: an **Endorsed dMRV provider** (Global Tree C‑Sink) for the measurement/data layer, and an **Endorsed C‑Sink Trader** for the buyer‑market/retirement layer. Plotline feeds + retires into CSI's Global C‑Sink Tool/Registry (which does issuance + VVB verification) rather than being its own registry. Full requirement‑by‑requirement gap analysis and path for both: **[`docs/ROADMAP-csi-endorsement.md`](docs/ROADMAP-csi-endorsement.md)**. The **Trader** endorsement is the faster first win (Plotline's serial/retirement/double‑count core is already built); the **dMRV** gate is ±10% validated accuracy + a real pilot. Real transferability comes through CSI's registry — not a bespoke NFT.
 
 ### Optional / parallel
 - A GCF self‑assessment page scoring Plotline's own compute footprint — an on‑brand honesty artifact (see §1a).
@@ -79,3 +79,36 @@ Plotline's own README "Next steps" + "Limits to be honest about" are already a b
 ## 4. Sequencing
 
 Phase 1 is the first unit of work on this branch. Phases 2–4 can each branch off `main` as they land. Keep the client dead‑simple and offline‑first throughout; never force wallets on farmers for basic use.
+
+---
+
+## 5. Accreditation backlog — what's left on measurement (itemized, 2026‑11‑29)
+
+The measured‑biomass methodology (`DEMO‑AGROFORESTRY‑2`) is now the default, but it is still demo‑grade. To be genuinely accreditable:
+
+**A. The measurement itself**
+- **A1 — Audited wood densities.** Replace the approximate species means in `WOOD_DENSITY` with audited species+region values (Global Wood Density Database), and map the app's species list to them (today "Mixed native" falls back to a default ρ).
+- **A2 — Field‑sampled baseline.** Swap the modelled counterfactual (fixed DBH 3 cm / height 2 m) for measurements from matched unenrolled plots (same ecoregion, species mix, planting age). *(highest‑value for a climate reviewer)*
+- **A3 — Height–diameter model.** Add a local H–D model (e.g. Feldpausch 2012) so DBH‑only samples work when height isn't measured.
+- **A4 — Credit the increment, not standing biomass.** Monitoring‑period re‑measurement: credit `CO₂e_now − CO₂e_previous` across renewals, building on the registry's existing renewal path. *(highest‑value for a climate reviewer)*
+- **A5 — Per‑plot uncertainty.** Derive the conservativeness deduction from propagated measurement/allometric uncertainty (VCS VMD0055), not the flat 15%.
+
+**B. Rails to real money & recognised credits (Phase 4, partner‑gated)**
+- **B6 — Licensed mobile‑money payout partner** (replace the sandbox payout simulation).
+- **B7 — NCCC‑approved verification body + recognised registry/methodology** before any real transferability.
+
+**C. Other open integrity items**
+- **C8 — Live Solana anchoring** — set `SOLANA_RPC_URL` + `SOLANA_PAYER_KEYPAIR_JSON` to move the head anchor from dry‑run to actually immutable.
+- **C9 — Native GNSS (raw measurements)** for stronger location proof than the browser plausibility score.
+
+---
+
+## 6. Next horizon — Land Guard & Farm Verify (new product direction, 2026‑11‑29)
+
+A parallel, revenue‑first direction that reuses Plotline's core (verified ground boundaries + trusted local verification network + tamper‑evident evidence trail). Full context, architecture and task breakdown live in **[`docs/ROADMAP-landguard.md`](docs/ROADMAP-landguard.md)**; groundwork scaffolding is under **[`server/landguard/`](server/landguard/)**.
+
+- **Land Guard (priority)** — land‑security / encroachment watch for absentee & diaspora landowners: onboard a parcel → Sentinel‑1/2 baseline → change detection every 2–4 weeks → WhatsApp + PDF alert → local agent ground‑check → evidence pack. Per‑parcel subscription; verification visits charged extra.
+- **Farm Verify (side feature)** — EUDR‑style deforestation‑since‑2020 check on a GNSS‑walked plot for cocoa/palm exporters, cooperatives and ag‑banks.
+- **Shared core = `Parcel`** — a boundary (GNSS walk or survey‑plan beacons, Minna→WGS84), a satellite baseline, a scheduled change‑watch, and a hash‑chained evidence log.
+
+**Moat:** the satellite data is free to everyone; the moat is the verified boundaries, the local verification network, and our own dataset of field‑labelled true/false alerts.

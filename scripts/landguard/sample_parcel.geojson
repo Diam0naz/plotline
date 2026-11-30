@@ -1,0 +1,44 @@
+{
+  "type": "Feature",
+  "properties": {
+    "name": "Sample plot, Ibeju-Lekki",
+    "source": "survey_plan",
+    "source_crs": "EPSG:26391",
+    "beacons": [
+      "PB1001",
+      "PB1002",
+      "PB1003",
+      "PB1004"
+    ],
+    "computed_area_ha": 0.0669,
+    "plan_area_ha": 0.0669,
+    "area_diff_pct": 0.01
+  },
+  "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+      [
+        [
+          3.96000003,
+          6.46999997
+        ],
+        [
+          3.96016541,
+          6.47000015
+        ],
+        [
+          3.96016506,
+          6.47033099
+        ],
+        [
+          3.95999968,
+          6.47033081
+        ],
+        [
+          3.96000003,
+          6.46999997
+        ]
+      ]
+    ]
+  }
+}
