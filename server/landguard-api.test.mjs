@@ -139,3 +139,49 @@ test('Land Guard API: a watch alert notifies a contact and yields a printable re
     await a.close();
   }
 });
+
+test('Land Guard API: onboard from GeoJSON (survey plan) and post a watch.py report', async () => {
+  const a = await boot();
+  try {
+    // onboard from a coords.py-style GeoJSON Feature (survey plan) → source inferred
+    const feature = {
+      type: 'Feature',
+      properties: { source: 'survey_plan', name: 'Plot 12' },
+      geometry: { type: 'Polygon', coordinates: [[[3.96, 6.47], [3.9602, 6.47], [3.9602, 6.4703], [3.96, 6.4703], [3.96, 6.47]]] },
+    };
+    const made = await a.call('/api/landguard/parcel', { method: 'POST', token: 'op', body: { owner: 'Lekki Holdings', contact: '+2348030000000', geojson: feature } });
+    assert.equal(made.status, 201, JSON.stringify(made.json));
+    assert.equal(made.json.parcel.source, 'survey-plan');
+    const id = made.json.parcel.id;
+
+    // post a watch.py report (already decided its own alert_level)
+    const report = {
+      schema: 'plotline.landguard.watch/v1', alert_level: 'alert', confidence: 'normal',
+      summary: 'ALERT: ~620 m² of possible construction. Ground check needed.',
+      windows: { baseline: ['2025-09-01', '2025-11-30'], current: ['2026-09-01', '2026-11-30'] },
+      findings: [{ type: 'construction', area_m2: 620, d_ndvi: -0.31, d_vv_db: 4.2, new_structure_candidate: true }],
+      thumbnails: { before: 'https://ee/b.png', after: 'https://ee/a.png', change: 'https://ee/c.png' },
+      evidence_hash: 'b'.repeat(64),
+    };
+    const watch = await a.call(`/api/landguard/parcel/${id}/watch`, { method: 'POST', token: 'op', body: { report } });
+    assert.equal(watch.status, 201, JSON.stringify(watch.json));
+    assert.equal(watch.json.evaluation.severity, 'high');
+    assert.equal(watch.json.evaluation.source, 'ee-report');
+    assert.equal(watch.json.notified.ok, true, 'contact notified');
+    const alertHash = watch.json.alertHash;
+    assert.ok(alertHash);
+
+    // the report HTML embeds the watch.py thumbnails and the construction finding
+    const res = await fetch(`${a.base}/api/landguard/parcel/${id}/report?alert=${alertHash}`, { headers: { authorization: 'Bearer op' } });
+    const html = await res.text();
+    assert.ok(html.includes('https://ee/a.png'), 'after-image thumbnail embedded');
+    assert.ok(html.includes('construction ~620 m²'));
+
+    // the full report is kept as an observation entry in the evidence chain
+    const detail = await a.call(`/api/landguard/parcel/${id}`, { token: 'op' });
+    const obs = detail.json.evidence.find((e) => e.type === 'observation');
+    assert.equal(obs.data.schema, 'plotline.landguard.watch/v1');
+  } finally {
+    await a.close();
+  }
+});

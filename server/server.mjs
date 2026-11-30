@@ -19,8 +19,8 @@ import { publishHead } from './anchor-publish.mjs';
 import { Accounts, LOGIN_FAILED, entryMap, Sessions, cookieOriginOk, clearSessionCookie, parseCookies, sameOrigin, sessionCookie, sessionToken, verifyPassword } from './auth.mjs';
 import { createCache } from './cache.mjs';
 import { EvidenceLog } from './landguard/evidence.mjs';
-import { makeParcel } from './landguard/parcel.mjs';
-import { evaluateChange } from './landguard/changewatch.mjs';
+import { makeParcel, normalizeBoundaryInput } from './landguard/parcel.mjs';
+import { evaluateChange, evaluationFromReport } from './landguard/changewatch.mjs';
 import { sendAlert } from './landguard/notify.mjs';
 import { alertReportHtml } from './landguard/report.mjs';
 import { fingerprint, hashBody, parseCoordinates, verifySig } from '../core.js';
@@ -1046,15 +1046,21 @@ export function createApp({ dataDir = join(ROOT, 'data'), now = () => new Date()
     if (post && path === '/api/landguard/parcel') {
       const data = await jsonBody(req, res, 64_000);
       if (data === undefined) return;
-      // A boundary can be sent as an array of {lat,lon}, or as pasted "lat, lon" text
-      // for people who already have their corners and type them in themselves.
-      let boundary = data.boundary;
+      // A boundary can be sent as pasted "lat, lon" text, an array of {lat,lon}, a
+      // GeoJSON [lon,lat] ring, or a GeoJSON Feature/geometry (what coords.py emits
+      // from a survey plan). All resolve to [{lat,lon}].
+      let boundary;
+      let source = data.source ?? 'map-draw';
       if (typeof data.coordinatesText === 'string') {
         const parsed = parseCoordinates(data.coordinatesText);
         if (!parsed.ok) return send(res, 400, { error: 'bad_coordinates', message: parsed.error });
         boundary = parsed.points;
+      } else {
+        const geo = data.geojson ?? data.boundary;
+        if (!data.source && geo?.properties?.source === 'survey_plan') source = 'survey-plan';
+        boundary = normalizeBoundaryInput(geo);
       }
-      const made = await makeParcel({ owner: data.owner, label: data.label ?? null, boundary, source: data.source ?? 'map-draw', contact: data.contact ?? null, now: now() });
+      const made = await makeParcel({ owner: data.owner, label: data.label ?? null, boundary, source, contact: data.contact ?? null, now: now() });
       if (!made.ok) return send(res, 400, made);
       // Re-onboarding the same owner+boundary returns the existing parcel.
       const existing = landguard.parcel(made.parcel.id);
@@ -1077,18 +1083,26 @@ export function createApp({ dataDir = join(ROOT, 'data'), now = () => new Date()
         const open = landguard.openAlerts(parcel.id);
         const alertEntry = q ? landguard.forParcel(parcel.id).find((e) => e.type === 'alert' && e.hash === q) : open[open.length - 1];
         if (!alertEntry) return send(res, 404, { error: 'no_such_alert' });
-        const html = alertReportHtml({ parcel, alertEntry, evaluation: alertEntry.data, generatedAt: now() });
+        const html = alertReportHtml({ parcel, alertEntry, evaluation: alertEntry.data, images: alertEntry.data.images ?? {}, generatedAt: now() });
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff' });
         return res.end(html);
       }
       if (post && action === '/watch') {
-        // No live Earth Engine here: the operator posts the observation from a manual
-        // EE run (the MVP workflow). The decision logic is the same either way.
-        const data = await jsonBody(req, res, 16_000);
+        // The operator posts either a watch.py report (schema plotline.landguard.watch/v1,
+        // which already did polygon-level detection on Earth Engine) or a raw observation
+        // (evaluated here). Either way it becomes an alert + evidence + notification.
+        const data = await jsonBody(req, res, 1_000_000); // reports carry change polygons
         if (data === undefined) return;
-        if (!data.observation || typeof data.observation !== 'object') return send(res, 400, { error: 'observation_required', message: 'post an { observation } object (a parsed Sentinel-1/2 result)' });
-        landguard.recordObservation(parcel.id, data.observation, now());
-        const evaluation = evaluateChange(data.observation, { parcel });
+        let evaluation;
+        if (data.report && typeof data.report === 'object') {
+          landguard.recordObservation(parcel.id, data.report, now());
+          evaluation = evaluationFromReport(data.report, { parcel });
+        } else if (data.observation && typeof data.observation === 'object') {
+          landguard.recordObservation(parcel.id, data.observation, now());
+          evaluation = evaluateChange(data.observation, { parcel });
+        } else {
+          return send(res, 400, { error: 'observation_required', message: 'post an { observation } (raw) or a { report } (watch.py v1)' });
+        }
         const alert = evaluation.alert ? landguard.recordAlert(evaluation, now()) : null;
         // Notify the landowner (stub channel) when a parcel they own has changed.
         const notified = alert ? await sendAlert(lgSender, { parcel, evaluation }) : null;

@@ -933,7 +933,7 @@ async function openParcel(id) {
     <div class="section-head"><h2>Open alerts</h2></div>
     ${alertsHtml}
     <div class="section-head" style="margin-top:var(--s4)"><h2>Run a change check</h2></div>
-    <p class="muted small">Paste a satellite observation (the parsed Sentinel-1/2 result from a manual Earth Engine run) as JSON.</p>
+    <p class="muted small">Paste a <code>watch.py</code> result (schema <code>plotline.landguard.watch/v1</code>) or a raw Sentinel-1/2 observation, as JSON.</p>
     <textarea id="lg-obs" rows="4" placeholder='{ "ndvi": { "dropPct": 0.4 }, "sar": { "backscatterChangeDb": 4 }, "newBuildings": 1, "cloudFraction": 0.3 }'></textarea>
     <div class="row" style="margin-top:var(--s2)"><button id="lg-watch" class="primary sm">Run check</button><span id="lg-watch-msg" class="muted small"></span></div>
     <div class="section-head" style="margin-top:var(--s4)"><h2>Evidence trail <span class="badge">${(evidence || []).length}</span></h2></div>
@@ -950,10 +950,14 @@ async function openParcel(id) {
 
   $('#lg-watch')?.addEventListener('click', async () => {
     const msg = $('#lg-watch-msg');
-    let observation;
-    try { observation = JSON.parse($('#lg-obs').value); }
+    let parsed;
+    try { parsed = JSON.parse($('#lg-obs').value); }
     catch { if (msg) msg.textContent = 'That is not valid JSON.'; return; }
-    const r2 = await lg(`parcel/${encodeURIComponent(id)}/watch`, { method: 'POST', body: { observation } });
+    // A watch.py report (schema plotline.landguard.watch/v1) goes as `report`; a raw
+    // Sentinel-1/2 observation goes as `observation`.
+    const isReport = parsed && (parsed.schema === 'plotline.landguard.watch/v1' || 'alert_level' in parsed);
+    const body = isReport ? { report: parsed } : { observation: parsed };
+    const r2 = await lg(`parcel/${encodeURIComponent(id)}/watch`, { method: 'POST', body });
     if (r2.ok) {
       const e = r2.json.evaluation;
       if (msg) msg.textContent = e.alert ? `Alert raised: ${e.severity} severity (${e.signals.length} signal${e.signals.length === 1 ? '' : 's'}).` : 'No change — nothing to flag.';

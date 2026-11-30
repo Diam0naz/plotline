@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makeParcel, parcelId, validateBoundary, importSurveyPlan, PARCEL_SOURCES } from './parcel.mjs';
+import { makeParcel, parcelId, validateBoundary, importSurveyPlan, normalizeBoundaryInput, PARCEL_SOURCES } from './parcel.mjs';
 
 // A square plot of ~sideM metres whose south-west corner is lat/lon (WGS84).
 function square(lat, lon, sideM = 100) {
@@ -44,6 +44,21 @@ test('makeParcel rejects a bad boundary or an unknown source', async () => {
   assert.ok(PARCEL_SOURCES.includes('survey-plan'));
 });
 
-test('importSurveyPlan is a deliberate stub until the Minna→WGS84 transform is verified', () => {
-  assert.throws(() => importSurveyPlan(), /not implemented/);
+test('importSurveyPlan points at the coords.py tool (the transform lives there, not in the server)', () => {
+  assert.throws(() => importSurveyPlan(), /coords\.py/);
+});
+
+test('normalizeBoundaryInput accepts {lat,lon}, GeoJSON rings, and GeoJSON Features', () => {
+  const objs = [{ lat: 6.47, lon: 3.96 }, { lat: 6.47, lon: 3.961 }, { lat: 6.471, lon: 3.961 }];
+  assert.deepEqual(normalizeBoundaryInput(objs), objs);
+
+  // a GeoJSON [lon,lat] ring with a closing vertex (what coords.py emits)
+  const ring = [[3.96, 6.47], [3.961, 6.47], [3.961, 6.471], [3.96, 6.47]];
+  assert.deepEqual(normalizeBoundaryInput(ring), [{ lon: 3.96, lat: 6.47 }, { lon: 3.961, lat: 6.47 }, { lon: 3.961, lat: 6.471 }]);
+
+  // a full GeoJSON Feature
+  const feature = { type: 'Feature', properties: { source: 'survey_plan' }, geometry: { type: 'Polygon', coordinates: [ring] } };
+  assert.equal(normalizeBoundaryInput(feature).length, 3);
+  assert.equal(normalizeBoundaryInput({ type: 'Polygon', coordinates: [ring] }).length, 3);
+  assert.equal(normalizeBoundaryInput('nope'), null);
 });

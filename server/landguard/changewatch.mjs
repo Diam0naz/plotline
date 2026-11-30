@@ -86,3 +86,36 @@ export async function watchParcel(parcel, fetchObservation, { window = null, thr
   const observation = await fetchObservation(parcel, window);
   return evaluateChange(observation, { thresholds, parcel });
 }
+
+// Adapt a watch.py report (schema plotline.landguard.watch/v1) — which already did its
+// own polygon-level detection on Earth Engine — into the same evaluation shape, so the
+// richer output flows through the alert, evidence, notify and report pipeline unchanged.
+const REPORT_SEVERITY = { none: 'none', watch: 'medium', alert: 'high' };
+export function evaluationFromReport(report, { parcel = null } = {}) {
+  const r = report || {};
+  const findings = Array.isArray(r.findings) ? r.findings : [];
+  const signals = findings.map((f) => ({
+    type: f.type,
+    magnitude: f.area_m2 ?? null,
+    cloudRobust: f.d_vv_db != null,
+    text: `${f.type === 'clearing' ? 'Vegetation clearing' : 'Possible construction'} ~${Math.round(f.area_m2 ?? 0)} m²`
+      + (f.new_structure_candidate ? ' — no known building footprint' : ''),
+  }));
+  const severity = REPORT_SEVERITY[r.alert_level] ?? 'none';
+  const alert = !!r.alert_level && r.alert_level !== 'none';
+  const t = r.thumbnails || null;
+  return {
+    parcelId: parcel?.id ?? null,
+    window: r.windows ?? null,
+    cloudy: r.confidence === 'low',
+    signals,
+    severity,
+    alert,
+    status: alert ? 'unconfirmed' : 'clear',
+    requiresGroundCheck: alert,
+    source: 'ee-report',
+    summary: r.summary ?? null,
+    images: t ? { baseline: t.before ?? null, current: t.after ?? null, change: t.change ?? null } : null,
+    evidenceHash: r.evidence_hash ?? null,
+  };
+}

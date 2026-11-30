@@ -27,6 +27,29 @@ export function validateBoundary(polygon) {
   return { ok: errors.length === 0, errors };
 }
 
+// Normalise a boundary given as [{lat,lon}], a GeoJSON [lon,lat] ring, or a GeoJSON
+// Feature/geometry (what coords.py emits) into [{lat,lon}]. A closing vertex is dropped.
+// Returns null if nothing usable is found.
+export function normalizeBoundaryInput(input) {
+  let raw = input;
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    const geom = input.type === 'Feature' ? input.geometry : input;
+    if (geom?.type === 'Polygon') raw = geom.coordinates?.[0];
+    else if (geom?.type === 'MultiPolygon') raw = geom.coordinates?.[0]?.[0];
+  }
+  if (!Array.isArray(raw)) return null;
+  const pts = [];
+  for (const p of raw) {
+    if (p && typeof p === 'object' && !Array.isArray(p) && Number.isFinite(p.lat) && Number.isFinite(p.lon)) {
+      pts.push({ lat: p.lat, lon: p.lon });
+    } else if (Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1])) {
+      pts.push({ lon: p[0], lat: p[1] }); // GeoJSON is [lon, lat]
+    }
+  }
+  if (pts.length >= 2 && pts[0].lat === pts[pts.length - 1].lat && pts[0].lon === pts[pts.length - 1].lon) pts.pop();
+  return pts.length ? pts : null;
+}
+
 function boundaryCentroid(polygon) {
   const n = polygon.length;
   const lat = polygon.reduce((a, p) => a + p.lat, 0) / n;
@@ -74,10 +97,11 @@ export async function makeParcel({ owner, label = null, boundary, source = 'gnss
 // (EPSG:26393) — NOT WGS84. Beacon eastings/northings must be inverse-projected and
 // datum-shifted to WGS84 lat/lon before use.
 //
-// NOT YET IMPLEMENTED on purpose: a wrong transform mislocates a boundary by tens to
-// hundreds of metres, which for a land-security product is worse than no transform.
-// Wire this to a verified implementation (proj4 EPSG:2639x → EPSG:4326, or pyproj)
-// and cover it with known beacon test points before relying on it.
+// This transform lives in the Python tool `scripts/landguard/coords.py` (pyproj), not
+// in the zero-dependency Node server — a wrong Minna→WGS84 shift mislocates a boundary
+// by tens of metres, which for a land-security product is worse than no transform, so
+// it uses a verified library. Run coords.py on the beacon CSV, then onboard its GeoJSON
+// via `POST /api/landguard/parcel` with `{ geojson }` (normalizeBoundaryInput handles it).
 export function importSurveyPlan() {
-  throw new Error('importSurveyPlan: Minna→WGS84 transform not implemented yet — see server/landguard/README.md');
+  throw new Error('importSurveyPlan: use scripts/landguard/coords.py (pyproj Minna→WGS84), then onboard the GeoJSON');
 }

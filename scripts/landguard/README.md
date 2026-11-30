@@ -1,105 +1,84 @@
-# scripts/landguard — Earth Engine change observation
+# scripts/landguard — survey-plan import & change detection
 
-`ee_observe.py` produces the **observation** JSON that Land Guard's decision logic
-(`server/landguard/changewatch.mjs`) turns into signals + an alert. It is a
-standalone operator tool — kept out of the zero-dependency Node server — matching
-the MVP workflow: run it by hand for a parcel, paste the JSON into the console's
-**Land Guard → Run a change check** box.
+Two standalone operator tools (Python, kept out of the zero-dependency Node server),
+plus the Plotline glue that consumes them.
 
-> **The live Earth Engine queries have not been run here** — `earthengine-api` can't
-> be installed in the build environment (PyPI unreachable), so the EE path is written
-> from the API and hardened, but **unverified against real imagery**. Running it live,
-> once, with your service account is the one remaining step (below). What *is* tested
-> here: the observation assembly + shape (`--self-test`), that its output drives
-> `changewatch.evaluateChange` to the right signals/severity, and the `--post`
-> automation against a live local server. Sanity-check the EE numbers against ground
-> truth before trusting an alert.
->
-> **Hardened for the live path:** per-pixel cloud masking via the s2cloudless join
-> (not the weak scene-level `CLOUDY_PIXEL_PERCENTAGE`), empty-window handling (no
-> imagery → clean nulls, no crash), and Sentinel-1 speckle reduction before comparing
-> backscatter.
+| Script | Does |
+|---|---|
+| `coords.py` | Converts survey-plan beacons (Minna datum — Nigerian belts or UTM) to a WGS84 GeoJSON parcel. Checks beacon order (self-intersection) and compares computed vs plan area. Uses `pyproj` — a verified transform, not hand-rolled geodesy. |
+| `watch.py` | Compares a parcel this season vs the same season last year on Google Earth Engine. Flags **clearing** and **construction**, checks construction against Google Open Buildings, and outputs change polygons, before/after/change thumbnails and an `evidence_hash`. |
+
+`watch.py` is adapted from `woodgate1009/opendata_tree001` (MIT): year-over-year
+Sentinel-2 NDVI, here on parcel polygons with built-up index, radar and
+building-footprint checks added.
 
 ## Setup
 
 ```bash
-pip install earthengine-api
-# auth: a service account (same env the server uses), e.g.
-export GEE_SERVICE_ACCOUNT_JSON='{ ...the whole key file... }'   # recommended
-export GEE_PROJECT_ID=your-ee-project
-# or GEE_CLIENT_EMAIL + GEE_PRIVATE_KEY, or `earthengine authenticate` + GEE_PROJECT_ID
+pip install -r scripts/landguard/requirements.txt   # earthengine-api, pyproj
+earthengine authenticate                            # once, on your machine
+# Register a Google Cloud project for Earth Engine (free for non-commercial/research;
+# commercial use needs an EE commercial licence — check before charging customers).
 ```
+
+On a server, use a service-account key: `watch.py --key sa.json`.
 
 ## Use
 
 ```bash
-# 1. get the parcel (its boundary) from the console/API:
-curl -H "authorization: Bearer $ADMIN_TOKEN" \
-  http://localhost:8123/api/landguard/parcel/PCL-xxxxxxxxxxxx > parcel.json
+# 1. Survey plan → parcel
+python scripts/landguard/coords.py beacons.csv --crs west --plan-area-ha 0.0669 \
+  --name "Plot 12, Ibeju-Lekki" -o parcel.geojson
+#    --crs: west | mid | east (Minna Nigeria belts), utm31 | utm32, or any EPSG code
 
-# 2. run a baseline-vs-current observation:
-python3 scripts/landguard/ee_observe.py \
-  --parcel parcel.json \
-  --baseline 2026-01-01 2026-03-31 \
-  --current  2026-10-01 2026-10-31 > observation.json
-
-# 3. paste observation.json into the console's "Run a change check".
+# 2. Watch it (default: last 90 days vs the same 90 days a year earlier)
+python scripts/landguard/watch.py parcel.geojson --project YOUR_GCP_PROJECT -o result.json
+python scripts/landguard/watch.py parcel.geojson --project P \
+  --current 2026-09-01:2026-11-30 --baseline 2025-09-01:2025-11-30
+python scripts/landguard/watch.py parcel.geojson --project P --set sar_rise_db=2.5
 ```
 
-Or skip the paste and POST straight to the watch endpoint (automation):
+Parcels walked with Plotline's GNSS tool are already WGS84 and go straight into `watch.py`.
+Samples: `sample_beacons.csv`, `sample_parcel.geojson`.
 
-```bash
-python3 scripts/landguard/ee_observe.py \
-  --parcel parcel.json --baseline 2026-01-01 2026-03-31 --current 2026-10-01 2026-10-31 \
-  --post http://localhost:8123 --token "$ADMIN_TOKEN"        # parcel id taken from parcel.json
-```
+## Into Plotline (how the server consumes these)
 
-Offline checks (no EE needed):
+- **Onboard from a survey plan:** `POST /api/landguard/parcel` accepts `coords.py`'s
+  GeoJSON directly — send it as `{ "owner": "...", "geojson": <the Feature> }`; the
+  source is recorded as `survey-plan`. (The onboard route also takes `{lat,lon}` arrays
+  and pasted `lat, lon` text.)
+- **Run a change check:** post `watch.py`'s output as
+  `POST /api/landguard/parcel/<id>/watch` with body `{ "report": <result.json> }`. The
+  server maps its `alert_level` → severity, records an alert with the findings, notifies
+  the landowner, and the alert **report** (the PDF) embeds the before/after thumbnails.
+  (A simpler `{ "observation": … }` body is still accepted for a quick manual check.)
 
-```bash
-python3 scripts/landguard/ee_observe.py --self-test          # prints a sample observation
-# re-post a saved observation (what CI uses to test the --post plumbing):
-python3 scripts/landguard/ee_observe.py \
-  --observation-file scripts/landguard/sample-observation.json \
-  --post http://localhost:8123 --parcel-id PCL-xxxxxxxxxxxx --token "$ADMIN_TOKEN"
-```
+## How `watch.py` decides
 
-## The observation contract
+| Signal | Source | Meaning |
+|---|---|---|
+| NDVI drop > 0.20 on land that had NDVI > 0.40 | Sentinel-2 (SCL cloud-masked) | **clearing** |
+| NDBI rise > 0.10 with NDVI falling | Sentinel-2 | **construction** |
+| VV backscatter rise > 3 dB (NDVI falling, or no optical) | Sentinel-1, same orbit both periods | **construction** (through cloud) |
+| No Open Buildings footprint within 10 m | Google Open Buildings v3 | `new_structure_candidate` |
 
-What the script emits and `changewatch.evaluateChange` reads:
+- Minimum mapping unit: 5 connected pixels (~500 m²).
+- `alert_level`: `alert` for construction ≥ 500 m², any new-structure candidate, or
+  clearing ≥ 2,000 m² / 10% of the parcel; `watch` for smaller; `none` for nothing.
+- `confidence: low` when < 50% of the parcel had cloud-free optical pixels both periods.
+- Every finding is `status: "unconfirmed"` — only a ground check in Plotline confirms it.
 
-```json
-{
-  "window": { "baseline": {"from":"…","to":"…"}, "current": {"from":"…","to":"…"} },
-  "ndvi": { "baseline": 0.72, "current": 0.41, "dropPct": 0.43 },
-  "ndbi": { "baseline": -0.10, "current": 0.18, "rise": 0.28 },
-  "sar":  { "backscatterChangeDb": 4.3 },
-  "buildingsNow": 4,
-  "newBuildings": 2,
-  "cloudFraction": 0.31
-}
-```
+## Known limits (be honest with customers)
 
-Sources: Sentinel-2 SR (NDVI/NDBI, cloud probability), Sentinel-1 GRD (VV dB),
-Google Open Buildings v3 (footprint count; `newBuildings` = current − the count
-recorded at onboarding). See `sample-observation.json`.
-
-## The one step that's still yours — run it live, once
-
-Everything above is built and the plumbing is tested; what needs your environment
-(EE auth + network + `pip install earthengine-api`) is a first real run:
-
-```bash
-pip install earthengine-api
-export GEE_PROJECT_ID=… GEE_CLIENT_EMAIL=… GEE_PRIVATE_KEY=…   # from your .env.local
-python3 scripts/landguard/ee_observe.py --parcel parcel.json \
-  --baseline 2026-01-01 2026-03-31 --current 2026-10-01 2026-10-31
-```
-
-On a parcel with known ground truth, confirm the numbers are sane (NDVI 0–1, VV in
-dB, building count right). Then it's trustworthy to `--post` on a schedule.
-
-Still nice-to-have after that:
-- Store the Open Buildings count at onboarding in the parcel's `baseline`, so
-  `newBuildings` is a true delta (today pass `--baseline-buildings N`).
-- A cron/scheduler that runs this every 2–4 weeks per parcel and `--post`s.
+- **10 m pixels.** A ~670 m² Lagos plot is ~6 pixels: a plot-filling building shows up,
+  a fence/foundation/shack may not. Sell it as "big changes caught early" + agent visits.
+- **Open Buildings is a ~2023 snapshot** — anything built since also reads as "new",
+  useful for a first baseline but the first report needs a ground check.
+- **Thresholds are starting guesses.** Log every ground-check verdict, then tune with
+  `--set` and later train a model (Prithvi, Clay) on those labels.
+- **Thumbnail URLs expire** — download them when building the PDF; they're excluded from
+  `evidence_hash`.
+- **Not yet run against live Earth Engine in this build env** (no network/EE auth here);
+  the first run on your account may need small fixes. Always check a converted beacon
+  against a GPS reading on site — Minna→WGS84 can be off by metres depending on the
+  transform `pyproj` picks.

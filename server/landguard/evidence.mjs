@@ -96,12 +96,20 @@ export class EvidenceLog {
     return this.append(parcelId, 'observation', observation, now);
   }
 
-  // An alert raised from a changewatch evaluation. Pass the evaluateChange() result.
+  // An alert raised from a changewatch evaluation (a raw-observation evaluateChange()
+  // result, or an evaluationFromReport() of a watch.py report). Extra fields from the
+  // report path — summary, thumbnail images, the report's own evidence hash — ride along.
   recordAlert(evaluation, now) {
     const parcelId = evaluation?.parcelId;
     if (!parcelId) throw new Error('recordAlert needs an evaluation carrying a parcelId');
-    const { severity, signals, status, window, cloudy } = evaluation;
-    return this.append(parcelId, 'alert', { severity, signals, status, window, cloudy }, now);
+    const { severity, signals, status, window, cloudy, source, summary, images, evidenceHash } = evaluation;
+    return this.append(parcelId, 'alert', {
+      severity, signals, status, window, cloudy,
+      ...(source ? { source } : {}),
+      ...(summary ? { summary } : {}),
+      ...(images ? { images } : {}),
+      ...(evidenceHash ? { evidenceHash } : {}),
+    }, now);
   }
 
   // A field agent resolving an alert with geotagged photos and a verdict. `alertHash`

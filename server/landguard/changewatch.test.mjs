@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateChange, watchParcel, DEFAULT_THRESHOLDS } from './changewatch.mjs';
+import { evaluateChange, watchParcel, evaluationFromReport, DEFAULT_THRESHOLDS } from './changewatch.mjs';
 
 test('no change signals: clear, no alert, no ground check', () => {
   const r = evaluateChange({ ndvi: { dropPct: 0.05 }, ndbi: { rise: 0.02 }, sar: { backscatterChangeDb: 0.5 }, newBuildings: 0 });
@@ -59,6 +59,35 @@ test('thresholds are overridable', () => {
   const obs = { sar: { backscatterChangeDb: 2 } };
   assert.equal(evaluateChange(obs).alert, false, `default sar threshold is ${DEFAULT_THRESHOLDS.sarChangeDb} dB`);
   assert.equal(evaluateChange(obs, { thresholds: { sarChangeDb: 1.5 } }).alert, true);
+});
+
+test('evaluationFromReport maps a watch.py report to the evaluation shape', () => {
+  const report = {
+    schema: 'plotline.landguard.watch/v1',
+    alert_level: 'alert', confidence: 'normal',
+    summary: 'ALERT: ~620 m² of possible construction. Ground check needed.',
+    windows: { baseline: ['2025-09-01', '2025-11-30'], current: ['2026-09-01', '2026-11-30'] },
+    findings: [{ type: 'construction', area_m2: 620, d_ndvi: -0.31, d_ndbi: 0.18, d_vv_db: 4.2, new_structure_candidate: true }],
+    thumbnails: { before: 'https://x/b.png', after: 'https://x/a.png', change: 'https://x/c.png' },
+    evidence_hash: 'a'.repeat(64),
+  };
+  const e = evaluationFromReport(report, { parcel: { id: 'PCL-abc123def456' } });
+  assert.equal(e.severity, 'high');          // alert → high
+  assert.equal(e.alert, true);
+  assert.equal(e.requiresGroundCheck, true);
+  assert.equal(e.parcelId, 'PCL-abc123def456');
+  assert.equal(e.source, 'ee-report');
+  assert.equal(e.signals.length, 1);
+  assert.match(e.signals[0].text, /construction ~620 m².*no known building footprint/);
+  assert.deepEqual(e.images, { baseline: 'https://x/b.png', current: 'https://x/a.png', change: 'https://x/c.png' });
+  assert.equal(e.evidenceHash, 'a'.repeat(64));
+
+  // alert_level maps: watch → medium, none → none (no alert, no signals)
+  assert.equal(evaluationFromReport({ alert_level: 'watch', findings: [{ type: 'clearing', area_m2: 800 }] }).severity, 'medium');
+  const quiet = evaluationFromReport({ alert_level: 'none', findings: [] });
+  assert.equal(quiet.alert, false);
+  assert.equal(quiet.severity, 'none');
+  assert.equal(quiet.images, null);
 });
 
 test('watchParcel wires an injected observation fetch to the evaluator', async () => {
