@@ -1317,9 +1317,10 @@ $('#tr-send-btn').addEventListener('click', async () => {
   S.msisdn = $('#tr-msisdn').value.trim();
   try {
     await sealPending();
-    // Standalone (no project binding): submit under the measured-biomass methodology.
-    // When a project is configured, its own methodology governs, so leave it unset.
-    S.outbox.push({ key: ev.hashes.join('|'), projectId: PROJECT_ID, methodologyId: PROJECT_ID ? null : 'DEMO-AGROFORESTRY-2', records: [ev.farmRec, ev.planting, ev.survival].map(({ body, hash, sig }) => ({ body, hash, sig })), pub: S.keys.pub, msisdn: S.msisdn });
+    // The registry defaults to the measured-biomass methodology (or the project's own
+    // when one is configured), so the client doesn't name it — it just supplies the
+    // per-tree measurements captured in the survival step.
+    S.outbox.push({ key: ev.hashes.join('|'), projectId: PROJECT_ID, records: [ev.farmRec, ev.planting, ev.survival].map(({ body, hash, sig }) => ({ body, hash, sig })), pub: S.keys.pub, msisdn: S.msisdn });
     S.sent.push(ev.hashes.join('|'));
     save(); renderTrees();
     await flushOutbox();

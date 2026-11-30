@@ -56,23 +56,25 @@ test('methodology: each submission records its version and baseline', async () =
     assert.equal(old.issuance.baselineId, 'baseline:none');
     assert.equal(old.issuance.bufferUnits, 0, 'v1 has no buffer');
 
-    // A second plot, far enough away not to trip overlap detection.
+    // A second plot, far enough away not to trip overlap detection. The current
+    // methodology is now the measured-biomass one (DEMO-AGROFORESTRY-2).
     const current = await submitAndApprove(a.call, verifier, { polygon: square(9.93, 8.93, 100), msisdn: '08039999999' });
-    assert.equal(current.issuance.methodology, 'DEMO-AGROFORESTRY-1');
-    assert.equal(current.issuance.methodologyVersion, 2);
-    assert.equal(current.issuance.baselineId, 'baseline:ng-agroforestry-demo-2026');
+    assert.equal(current.issuance.methodology, 'DEMO-AGROFORESTRY-2');
+    assert.equal(current.issuance.methodologyVersion, 3);
+    assert.equal(current.issuance.baselineId, 'baseline:ng-agroforestry-measured-2026');
     assert.equal(current.issuance.kgCO2e, current.issuance.units * 1000, 'one credit is one tonne');
-    assert.equal(current.issuance.activityUnits, 5100, 'tree-years are kept as the activity measure');
+    assert.equal(current.issuance.activityUnits, 5100, 'living trees are kept as the activity measure');
+    assert.equal(current.issuance.estimate.model, 'allometric');
 
     const market = await a.call('/api/registry/market');
-    assert.equal(market.json.methodologyVersion, 2);
-    assert.equal(market.json.baselineId, 'baseline:ng-agroforestry-demo-2026');
+    assert.equal(market.json.methodologyVersion, 3);
+    assert.equal(market.json.baselineId, 'baseline:ng-agroforestry-measured-2026');
     assert.equal(market.json.methodologies.length, 3);
     assert.ok(market.json.methodologies.some((m) => m.id === 'DEMO-AGROFORESTRY-0' && m.current === false));
-    assert.ok(market.json.methodologies.some((m) => m.id === 'DEMO-AGROFORESTRY-2' && m.biomassModel === 'allometric'));
+    assert.ok(market.json.methodologies.some((m) => m.id === 'DEMO-AGROFORESTRY-2' && m.biomassModel === 'allometric' && m.current === true));
 
     const slots = await a.call('/api/registry/submissions', { token: 'op' });
-    assert.equal(slots.json.submissions.find((s) => s.subId === current.subId).methodology, 'DEMO-AGROFORESTRY-1');
+    assert.equal(slots.json.submissions.find((s) => s.subId === current.subId).methodology, 'DEMO-AGROFORESTRY-2');
 
     // An unknown version cannot be used to pick different thresholds.
     const farmer = await makeFarmer();
@@ -91,7 +93,7 @@ test('allometric methodology (v2): credits come from measured biomass, and the b
 
     // Measurements are required: the same plot without them is rejected under v2.
     const farmerX = await makeFarmer();
-    const subX = await makeSubmission(farmerX, { polygon: square(9.9, 8.9, 300), trees: 6000, sample: 60, alive: 51 });
+    const subX = await makeSubmission(farmerX, { polygon: square(9.9, 8.9, 300), trees: 6000, sample: 60, alive: 51, measure: null });
     const rX = await a.call('/api/submit', { method: 'POST', body: { ...subX, methodologyId: 'DEMO-AGROFORESTRY-2' } });
     assert.equal(rX.json.status, 'rejected', JSON.stringify(rX.json));
     assert.ok(rX.json.checks.hard.some((c) => c.code === 'measurements_required'), JSON.stringify(rX.json.checks));
@@ -139,9 +141,9 @@ test('buffer and reversal: unsold serials are cancelled and the books still bala
     const verifier = await addVerifier(a.call);
     const { issuance } = await submitAndApprove(a.call, verifier);
 
-    assert.equal(issuance.units, 91);
-    assert.equal(issuance.bufferUnits, 9);
-    assert.equal((await a.call('/api/registry/market')).json.available, 82);
+    assert.equal(issuance.units, 75);
+    assert.equal(issuance.bufferUnits, 11);
+    assert.equal((await a.call('/api/registry/market')).json.available, 64);
 
     const reversed = await a.call('/api/registry/reverse', {
       method: 'POST', token: 'op', body: { issuanceId: issuance.id, units: 20, reason: 'Fire crossed the eastern boundary' },
@@ -151,10 +153,10 @@ test('buffer and reversal: unsold serials are cancelled and the books still bala
     assert.match(reversed.json.cancellation.serialFrom, /^PL-NG-\d{8}$/);
 
     const after = await a.call('/api/registry/market');
-    assert.equal(after.json.available, 62);
+    assert.equal(after.json.available, 44);
     const rec = (await a.call('/api/registry/reconcile')).json;
     assert.equal(rec.unitsReversed, 20);
-    assert.equal(rec.unitsBuffered, 9);
+    assert.equal(rec.unitsBuffered, 11);
     assert.equal(rec.unitsBalanced, true);
 
     assert.equal((await a.call('/api/registry/reverse', { method: 'POST', token: 'op', body: { issuanceId: issuance.id, units: 999, reason: 'Too many units' } })).json.error, 'insufficient_unsold');
@@ -167,8 +169,8 @@ test('buffer and reversal: unsold serials are cancelled and the books still bala
     aClosed = true;
     b = await boot(dir);
     const m2 = await b.call('/api/registry/market');
-    assert.equal(m2.json.available, 62);
-    assert.equal(m2.json.lots[0].bufferUnits, 9);
+    assert.equal(m2.json.available, 44);
+    assert.equal(m2.json.lots[0].bufferUnits, 11);
     assert.equal((await b.call('/api/registry/reconcile')).json.unitsReversed, 20);
   } finally {
     if (!aClosed) await a.close().catch(() => {});
@@ -182,7 +184,7 @@ test('buyer dispute: buffer covers affected sold credits and the books stay bala
   try {
     const verifier = await addVerifier(a.call);
     const { issuance } = await submitAndApprove(a.call, verifier);
-    assert.equal(issuance.bufferUnits, 9);
+    assert.equal(issuance.bufferUnits, 11);
 
     const order = await a.call('/api/registry/order', { method: 'POST', token: 'op', body: { buyer: 'Acme Ltd', units: 10, key: 'o1' } });
     assert.equal(order.status, 201);
@@ -207,13 +209,13 @@ test('buyer dispute: buffer covers affected sold credits and the books stay bala
     const rec = (await a.call('/api/registry/reconcile')).json;
     assert.equal(rec.unitsSold, 10, 'buyer keeps their full claim');
     assert.equal(rec.unitsReversed, 5);
-    assert.equal(rec.unitsBuffered, 4, '9 buffer minus 5 retired');
+    assert.equal(rec.unitsBuffered, 6, '11 buffer minus 5 retired');
     assert.equal(rec.unitsBalanced, true);
 
     const info = await a.call(`/api/registry/serial/${soldSerial}`);
     assert.equal(info.json.status, 'sold');
     assert.equal(info.json.sale.dispute.status, 'covered');
-    assert.equal((await a.call('/api/registry/market')).json.lots[0].bufferUnits, 4);
+    assert.equal((await a.call('/api/registry/market')).json.lots[0].bufferUnits, 6);
     assert.equal((await a.call('/api/registry/disputes')).json.disputes[0].status, 'covered');
 
     // replay from the log in a fresh process view
@@ -300,8 +302,8 @@ test('Article 6: authorisation is recorded, signed into the certificate, and blo
     assert.equal(cert.article6.international, true);
     assert.deepEqual(cert.article6.authorities, ['NCCC']);
     assert.equal(cert.lots[0].authorization.scope, 'international');
-    assert.equal(cert.methodology, 'DEMO-AGROFORESTRY-1');
-    assert.equal(cert.baselineId, 'baseline:ng-agroforestry-demo-2026');
+    assert.equal(cert.methodology, 'DEMO-AGROFORESTRY-2');
+    assert.equal(cert.baselineId, 'baseline:ng-agroforestry-measured-2026');
   } finally { await a.close(); }
 });
 

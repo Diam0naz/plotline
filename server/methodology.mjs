@@ -244,7 +244,7 @@ export const METHODOLOGIES = Object.freeze({
   }),
 });
 
-export const CURRENT_METHODOLOGY_ID = 'DEMO-AGROFORESTRY-1';
+export const CURRENT_METHODOLOGY_ID = 'DEMO-AGROFORESTRY-2';
 export const METHODOLOGY = METHODOLOGIES[CURRENT_METHODOLOGY_ID];
 
 export function methodologyById(id) {
