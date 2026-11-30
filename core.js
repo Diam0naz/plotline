@@ -45,6 +45,29 @@ export function polygonAreaM2(poly) {
 
 export const m2ToHa = (m2) => m2 / 10000;
 
+// Parse pasted/typed boundary coordinates into [{lat, lon}], for people who already
+// have their corners (a GPS device, a survey plan, a prior session) and would rather
+// type them than walk. One point per line as "lat, lon" or "lat lon" (comma / space /
+// tab separated); blank lines and lines starting with '#' are ignored. Returns
+// { ok: true, points } or { ok: false, error } with a 1-based line number.
+export function parseCoordinates(text) {
+  const points = [];
+  const lines = String(text ?? '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i].trim();
+    if (!raw || raw.startsWith('#')) continue;
+    const parts = raw.split(/[,\s]+/).filter(Boolean);
+    if (parts.length < 2) return { ok: false, error: `Line ${i + 1}: expected two numbers "lat, lon"` };
+    const lat = Number(parts[0]);
+    const lon = Number(parts[1]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return { ok: false, error: `Line ${i + 1}: "${raw}" is not a lat/lon pair` };
+    if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return { ok: false, error: `Line ${i + 1}: lat must be within ±90 and lon within ±180 (did you swap lat and lon?)` };
+    points.push({ lat, lon });
+  }
+  if (points.length < 3) return { ok: false, error: 'A boundary needs at least 3 points' };
+  return { ok: true, points };
+}
+
 export function centroid(poly) {
   const n = poly.length || 1;
   return {

@@ -18,7 +18,12 @@ import { classifyScoutPhotos, normalizeImages, classifyConfigured, CLASSIFY_MAX_
 import { publishHead } from './anchor-publish.mjs';
 import { Accounts, LOGIN_FAILED, entryMap, Sessions, cookieOriginOk, clearSessionCookie, parseCookies, sameOrigin, sessionCookie, sessionToken, verifyPassword } from './auth.mjs';
 import { createCache } from './cache.mjs';
-import { fingerprint, hashBody, verifySig } from '../core.js';
+import { EvidenceLog } from './landguard/evidence.mjs';
+import { makeParcel, normalizeBoundaryInput } from './landguard/parcel.mjs';
+import { evaluateChange, evaluationFromReport } from './landguard/changewatch.mjs';
+import { sendAlert } from './landguard/notify.mjs';
+import { alertReportHtml } from './landguard/report.mjs';
+import { fingerprint, hashBody, parseCoordinates, verifySig } from '../core.js';
 
 const cleanStr = (v, lo, hi) => String(v ?? '').trim().slice(0, hi);
 
@@ -66,6 +71,11 @@ export function createApp({ dataDir = join(ROOT, 'data'), now = () => new Date()
   mkdirSync(dataDir, { recursive: true });
   const ledger = new Ledger(join(dataDir, 'ledger.jsonl'));
   const anchors = new AnchorReceipts(join(dataDir, 'anchors.jsonl'));
+  // Land Guard: one tamper-evident evidence chain holding every parcel's onboarding,
+  // baseline, change observations, alerts and ground checks.
+  const landguard = new EvidenceLog(join(dataDir, 'landguard.jsonl'));
+  // Alert channel: a stub that only logs the intent. Swap for a WhatsApp/SMS sender.
+  const lgSender = async ({ to, parcelId }) => { console.log(`[landguard:alert] ${parcelId} → ${to}`); return { ok: true, stub: true, to }; };
   // Approved verifiers (id -> public key). Only an operator can add one.
   const verifiersFile = join(dataDir, 'verifiers.json');
   const verifiersAccredFile = join(dataDir, 'verifiers-accred.json');
@@ -611,6 +621,7 @@ export function createApp({ dataDir = join(ROOT, 'data'), now = () => new Date()
     }
 
     if (path.startsWith('/api/registry/') || path === '/api/submit' || path === '/api/renew') return await registryApi(req, res, path);
+    if (path.startsWith('/api/landguard/')) return await landguardApi(req, res, path);
 
     // ── Neon services ─────────────────────────────────────────────────────
     // Live service status: Postgres reachability, Auth tenant JWKS, the deployed
@@ -1012,6 +1023,104 @@ export function createApp({ dataDir = join(ROOT, 'data'), now = () => new Date()
       const result = registry.authorizeIssuance(data ?? {});
       if (result.ok) await cache?.invalidate();
       return answer(res, result, 201);
+    }
+    return send(res, 404, { error: 'unknown endpoint' });
+  }
+
+  // ── Land Guard: parcel watch, alerts and tamper-evident evidence ──────────
+  // Operator-run in the MVP (hand-delivered onboarding, Earth Engine run manually),
+  // so every route is operator-gated. Reads carry owner info, so they are not public.
+  async function landguardApi(req, res, path) {
+    if (!isAdmin(req)) return send(res, 401, { error: 'operator token required' });
+    const get = req.method === 'GET';
+    const post = req.method === 'POST';
+
+    const summarise = (p) => ({ ...p, openAlerts: landguard.openAlerts(p.id).length });
+
+    if (get && path === '/api/landguard/parcels') {
+      return send(res, 200, { parcels: landguard.parcels().map(summarise) });
+    }
+    if (get && path === '/api/landguard/alerts') {
+      return send(res, 200, { alerts: landguard.labelledAlerts() });
+    }
+    if (post && path === '/api/landguard/parcel') {
+      const data = await jsonBody(req, res, 64_000);
+      if (data === undefined) return;
+      // A boundary can be sent as pasted "lat, lon" text, an array of {lat,lon}, a
+      // GeoJSON [lon,lat] ring, or a GeoJSON Feature/geometry (what coords.py emits
+      // from a survey plan). All resolve to [{lat,lon}].
+      let boundary;
+      let source = data.source ?? 'map-draw';
+      if (typeof data.coordinatesText === 'string') {
+        const parsed = parseCoordinates(data.coordinatesText);
+        if (!parsed.ok) return send(res, 400, { error: 'bad_coordinates', message: parsed.error });
+        boundary = parsed.points;
+      } else {
+        const geo = data.geojson ?? data.boundary;
+        if (!data.source && geo?.properties?.source === 'survey_plan') source = 'survey-plan';
+        boundary = normalizeBoundaryInput(geo);
+      }
+      const made = await makeParcel({ owner: data.owner, label: data.label ?? null, boundary, source, contact: data.contact ?? null, now: now() });
+      if (!made.ok) return send(res, 400, made);
+      // Re-onboarding the same owner+boundary returns the existing parcel.
+      const existing = landguard.parcel(made.parcel.id);
+      if (!existing) landguard.recordOnboard(made.parcel, now());
+      return send(res, existing ? 200 : 201, { parcel: made.parcel, duplicate: !!existing });
+    }
+
+    const m = path.match(/^\/api\/landguard\/parcel\/(PCL-[0-9a-f]{12})(\/watch|\/ground-check|\/report)?$/);
+    if (m) {
+      const parcel = landguard.parcel(m[1]);
+      if (!parcel) return send(res, 404, { error: 'unknown_parcel' });
+      const action = m[2];
+      if (get && !action) {
+        return send(res, 200, { parcel: summarise(parcel), evidence: landguard.forParcel(parcel.id), openAlerts: landguard.openAlerts(parcel.id) });
+      }
+      if (get && action === '/report') {
+        // A printable alert report (the "PDF" a landowner receives). `alert` names the
+        // alert entry's hash; without one the latest open alert is used.
+        const q = new URL(req.url, 'http://x').searchParams.get('alert');
+        const open = landguard.openAlerts(parcel.id);
+        const alertEntry = q ? landguard.forParcel(parcel.id).find((e) => e.type === 'alert' && e.hash === q) : open[open.length - 1];
+        if (!alertEntry) return send(res, 404, { error: 'no_such_alert' });
+        const html = alertReportHtml({ parcel, alertEntry, evaluation: alertEntry.data, images: alertEntry.data.images ?? {}, generatedAt: now() });
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff' });
+        return res.end(html);
+      }
+      if (post && action === '/watch') {
+        // The operator posts either a watch.py report (schema plotline.landguard.watch/v1,
+        // which already did polygon-level detection on Earth Engine) or a raw observation
+        // (evaluated here). Either way it becomes an alert + evidence + notification.
+        const data = await jsonBody(req, res, 1_000_000); // reports carry change polygons
+        if (data === undefined) return;
+        let evaluation;
+        if (data.report && typeof data.report === 'object') {
+          landguard.recordObservation(parcel.id, data.report, now());
+          evaluation = evaluationFromReport(data.report, { parcel });
+        } else if (data.observation && typeof data.observation === 'object') {
+          landguard.recordObservation(parcel.id, data.observation, now());
+          evaluation = evaluateChange(data.observation, { parcel });
+        } else {
+          return send(res, 400, { error: 'observation_required', message: 'post an { observation } (raw) or a { report } (watch.py v1)' });
+        }
+        const alert = evaluation.alert ? landguard.recordAlert(evaluation, now()) : null;
+        // Notify the landowner (stub channel) when a parcel they own has changed.
+        const notified = alert ? await sendAlert(lgSender, { parcel, evaluation }) : null;
+        return send(res, 201, { evaluation, alertHash: alert?.hash ?? null, notified });
+      }
+      if (post && action === '/ground-check') {
+        const data = await jsonBody(req, res, 32_000);
+        if (data === undefined) return;
+        try {
+          const entry = landguard.recordGroundCheck(parcel.id, {
+            alertHash: data.alertHash, verdict: data.verdict, photos: data.photos ?? [],
+            agent: data.agent ?? null, note: data.note ?? null,
+          }, now());
+          return send(res, 201, { ok: true, entry });
+        } catch (err) {
+          return send(res, 400, { error: 'bad_ground_check', message: err.message });
+        }
+      }
     }
     return send(res, 404, { error: 'unknown endpoint' });
   }

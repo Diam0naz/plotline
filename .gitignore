@@ -18,3 +18,10 @@ npm-debug.log*
 .DS_Store
 .neon
 .vercel
+
+# generated demo-video audio
+video/voiceover/
+
+# Python
+__pycache__/
+*.pyc

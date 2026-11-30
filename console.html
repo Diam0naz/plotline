@@ -356,6 +356,7 @@ body.auth-page { background: var(--surface); }
     <button data-p="verifiers-mgmt" class="admin-tab">Verifiers</button>
     <button data-p="market"  class="admin-tab">Market</button>
     <button data-p="money"   class="admin-tab">Money</button>
+    <button data-p="landguard" class="admin-tab">Land Guard</button>
     <button data-p="log"     class="admin-tab">Audit log</button>
     <!-- Verifier tabs -->
     <button data-p="verify"  class="verifier-tab">Review queue</button>
@@ -581,6 +582,39 @@ body.auth-page { background: var(--surface); }
       <div class="dash-head"><div><h1>Money</h1><p>Reconciliation, farmer payouts, and the credit split.</p></div></div>
       <div class="card"><h2>Reconciliation</h2><div id="recon"></div></div>
       <div class="card"><div class="section-head"><h2>Farmers</h2></div><div id="farmers" class="list"></div></div>
+    </section>
+
+    <!-- ══ ADMIN: Land Guard ══ -->
+    <section id="p-landguard" class="panel">
+      <div class="dash-head"><div><h1>Land Guard</h1><p>Parcel encroachment watch — onboard a parcel, run a change check against a satellite observation, confirm on the ground. Every step is written to a tamper-evident evidence chain.</p></div></div>
+      <div class="grid2" style="margin-bottom:var(--s4)">
+        <div class="card stack">
+          <h2>Onboard a parcel</h2>
+          <label>Owner <input id="lg-owner" maxlength="80" placeholder="e.g. Diaspora Holdings Ltd"></label>
+          <label>Label (optional) <input id="lg-label" maxlength="80" placeholder="e.g. Kaduna plot 12"></label>
+          <label>Contact for alerts (optional) <input id="lg-contact" maxlength="40" placeholder="e.g. +234 803 123 4567"></label>
+          <label>Boundary source
+            <select id="lg-source">
+              <option value="map-draw">Typed coordinates</option>
+              <option value="gnss-walk">GNSS walk</option>
+              <option value="survey-plan">Survey plan</option>
+            </select>
+          </label>
+          <label>Boundary corners — one per line, <code>lat, lon</code>
+            <textarea id="lg-coords" rows="5" placeholder="10.5200, 7.4400&#10;10.5200, 7.4411&#10;10.5211, 7.4411&#10;10.5211, 7.4400"></textarea>
+          </label>
+          <button id="lg-onboard" class="primary">Onboard parcel</button>
+          <div id="lg-onboard-msg" class="muted small"></div>
+        </div>
+        <div class="card stack">
+          <div class="section-head"><h2>Parcels</h2><button id="lg-refresh" class="sm quiet">Refresh</button></div>
+          <div id="lg-parcels" class="list"></div>
+        </div>
+      </div>
+      <div class="card" id="lg-detail-card" hidden>
+        <div class="section-head"><h2 id="lg-detail-title">Parcel</h2><button id="lg-detail-close" class="sm quiet">Close</button></div>
+        <div id="lg-detail"></div>
+      </div>
     </section>
 
     <!-- ══ ADMIN + VERIFIER: Audit log ══ -->
