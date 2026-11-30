@@ -59,8 +59,9 @@ Plotline's own README "Next steps" + "Limits to be honest about" are already a b
 - ✅ The key‑backup crypto now lives in `core.js` as pure, exported `encryptKeypair` / `decryptKeypair` (app.js delegates to them), with unit tests: round‑trip + still‑signs, wrong passphrase, tampered ciphertext, bad format, empty passphrase, missing key pair.
 
 ### Phase 3 — Credible measurement · what climate experts will probe
-- Replace the 18 kg/tree‑year placeholder with allometric biomass (IPCC / Chave 2014, wood density, root:shoot) + a **sampled baseline**; versioned, registrable methodology.
+- ✅ **Measured-biomass methodology shipped** as the versioned, opt-in `DEMO-AGROFORESTRY-2` (v3): per-tree species/DBH/height → Chave 2014 Eq. 7 AGB → IPCC root:shoot + 0.47 carbon fraction → CO₂e, net of a matched-baseline counterfactual, with a 15% conservativeness deduction. The farmer app's survival step now captures the per-tree measurements; the registry computes and stores a reproducible breakdown on each submission/issuance; `checks` rejects a v2 submission with missing/implausible measurements. The flat-factor v0/v1 stay for back-compat and remain the registry default. *(done on `feat/phase3-allometric`)*
 - This is what turns "simulated" into "accreditable."
+- **Remaining to be fully accreditable:** audited species+region wood densities (not approximate means), a field-sampled baseline (not a modelled counterfactual), and periodic re-measurement — monitoring-period renewals that re-credit the *increment* rather than standing biomass. Then flip the default methodology to the measured one.
 
 ### Phase 4 — Rails to real money & recognised credits · partner‑gated
 - Replace the sandbox payout with a **licensed mobile‑money partner**.

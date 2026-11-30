@@ -62,6 +62,35 @@ export function runChecks({ polygon, planting, survival, bodies, others = [], me
     flags.push({ code: 'survival_all_alive', text: 'Every counted tree is alive; a verifier should spot-check' });
   }
 
+  // Allometric methodologies credit measured biomass, so the survival sample must
+  // carry per-tree species, diameter and height. Fixed methodologies ignore this.
+  if (method.biomass?.model === 'allometric') {
+    const trees = survival.trees;
+    if (!Array.isArray(trees) || trees.length === 0) {
+      hard.push({ code: 'measurements_required', text: 'This methodology needs per-tree measurements (species, diameter, height) for every tree in the survival sample' });
+    } else {
+      if (isInt(survival.sampleSize) && trees.length !== survival.sampleSize) {
+        hard.push({ code: 'sample_mismatch', text: `The sample lists ${trees.length} trees but sampleSize is ${survival.sampleSize}` });
+      }
+      const aliveCount = trees.filter((t) => t && t.alive).length;
+      if (isInt(survival.alive) && aliveCount !== survival.alive) {
+        hard.push({ code: 'alive_mismatch', text: `The measurements list ${aliveCount} living trees but "alive" is ${survival.alive}` });
+      }
+      let bad = 0;
+      let implausible = 0;
+      for (const t of trees) {
+        if (!t || typeof t !== 'object' || !t.alive) continue; // only living trees are measured
+        const dbhOk = Number.isFinite(t.dbh) && t.dbh > 0 && t.dbh <= 500;
+        const htOk = Number.isFinite(t.height) && t.height > 0 && t.height <= 120;
+        if (!dbhOk || !htOk) { bad++; continue; }
+        // >3 m of height per cm of diameter is spindly enough to suspect a typo (e.g. height entered in cm).
+        if ((t.height * 100) / t.dbh > 300) implausible++;
+      }
+      if (bad > 0) hard.push({ code: 'bad_measurement', text: `${bad} living tree(s) have a missing or out-of-range diameter or height` });
+      if (implausible > 0) flags.push({ code: 'implausible_dimensions', text: `${implausible} tree(s) have an unusual height-to-diameter ratio; a verifier should check` });
+    }
+  }
+
   const valid = hard.length === 0;
   const estAlive = valid ? Math.round((planting.count * survival.alive) / survival.sampleSize) : 0;
   return { hard, flags, overlaps, areaHa, estAlive, risk: flags.length ? 'review' : 'low' };

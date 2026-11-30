@@ -1239,11 +1239,42 @@ $('#tr-plant-btn').addEventListener('click', () => {
   if (!(count >= 1)) return toast('Enter how many trees you planted (a whole number)');
   captureTreeRecord('planting', { count, species: $('#tr-species').value }, $('#tr-plant-btn'), 'Save planting');
 });
-$('#tr-surv-btn').addEventListener('click', () => {
-  const sampleSize = wholeNumber('#tr-sample'), alive = wholeNumber('#tr-alive');
-  if (!(sampleSize >= 1)) return toast('Enter how many trees you counted');
-  if (!(alive >= 0) || alive > sampleSize) return toast('Alive trees cannot be more than the trees counted');
-  captureTreeRecord('survival', { sampleSize, alive }, $('#tr-surv-btn'), 'Save survival check');
+// Survival sample: one measured tree per row. Persisted so a reload mid-count
+// doesn't lose the sample; cleared once the survival record is signed.
+const decimal = (id) => { const v = Number($(id).value); return Number.isFinite(v) ? v : NaN; };
+function renderSurveySample() {
+  const list = S.surveySample || [];
+  const alive = list.filter((t) => t.alive).length;
+  const tally = $('#tr-m-tally');
+  if (tally) tally.textContent = list.length ? `${list.length} tree${list.length === 1 ? '' : 's'} measured · ${alive} alive` : 'No trees measured yet.';
+  const box = $('#tr-m-list');
+  if (box) box.innerHTML = list.map((t, i) =>
+    `<div class="item"><span>${esc(t.species)}<br><span class="sub">${t.alive ? `DBH ${t.dbh} cm · ${t.height} m` : 'dead'}</span></span><button class="badge ${t.alive ? 'good' : 'bad'} tr-m-del" data-i="${i}" aria-label="Remove this tree">${t.alive ? 'alive' : 'dead'} ✕</button></div>`).join('');
+}
+$('#tr-m-add').addEventListener('click', () => {
+  const alive = $('#tr-m-alive').value === '1';
+  const species = $('#tr-m-species').value;
+  const dbh = decimal('#tr-m-dbh'), height = decimal('#tr-m-height');
+  if (alive) {
+    if (!(dbh > 0 && dbh <= 500)) return toast('Enter the trunk diameter (DBH) in cm');
+    if (!(height > 0 && height <= 120)) return toast('Enter the tree height in metres');
+  }
+  S.surveySample = [...(S.surveySample || []), alive ? { species, dbh, height, alive: true } : { species, dbh: 0, height: 0, alive: false }];
+  $('#tr-m-dbh').value = ''; $('#tr-m-height').value = '';
+  save(); renderSurveySample();
+});
+$('#tr-m-list').addEventListener('click', (e) => {
+  const b = e.target.closest('.tr-m-del');
+  if (!b) return;
+  S.surveySample = (S.surveySample || []).filter((_, i) => i !== Number(b.dataset.i));
+  save(); renderSurveySample();
+});
+$('#tr-surv-btn').addEventListener('click', async () => {
+  const trees = S.surveySample || [];
+  if (trees.length < 1) return toast('Measure at least one tree for the survival sample');
+  const alive = trees.filter((t) => t.alive).length;
+  await captureTreeRecord('survival', { sampleSize: trees.length, alive, trees }, $('#tr-surv-btn'), 'Save survival check');
+  S.surveySample = []; save(); renderSurveySample();
 });
 
 $('#tr-send-btn').addEventListener('click', async () => {
@@ -1252,7 +1283,9 @@ $('#tr-send-btn').addEventListener('click', async () => {
   S.msisdn = $('#tr-msisdn').value.trim();
   try {
     await sealPending();
-    S.outbox.push({ key: ev.hashes.join('|'), projectId: PROJECT_ID, records: [ev.farmRec, ev.planting, ev.survival].map(({ body, hash, sig }) => ({ body, hash, sig })), pub: S.keys.pub, msisdn: S.msisdn });
+    // Standalone (no project binding): submit under the measured-biomass methodology.
+    // When a project is configured, its own methodology governs, so leave it unset.
+    S.outbox.push({ key: ev.hashes.join('|'), projectId: PROJECT_ID, methodologyId: PROJECT_ID ? null : 'DEMO-AGROFORESTRY-2', records: [ev.farmRec, ev.planting, ev.survival].map(({ body, hash, sig }) => ({ body, hash, sig })), pub: S.keys.pub, msisdn: S.msisdn });
     S.sent.push(ev.hashes.join('|'));
     save(); renderTrees();
     await flushOutbox();
@@ -1266,7 +1299,7 @@ async function flushOutbox() {
   flushing = true;
   try {
     for (const item of [...S.outbox]) {
-      const res = await fetch('api/submit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ records: item.records, pub: item.pub, msisdn: item.msisdn, projectId: item.projectId ?? PROJECT_ID }) });
+      const res = await fetch('api/submit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ records: item.records, pub: item.pub, msisdn: item.msisdn, projectId: item.projectId ?? PROJECT_ID, ...(item.methodologyId ? { methodologyId: item.methodologyId } : {}) }) });
       if (res.status === 429 || res.status >= 500) break; // try again later
       const out = await res.json().catch(() => ({}));
       S.outbox = S.outbox.filter((x) => x.key !== item.key);
@@ -1953,6 +1986,9 @@ function renderSubmissionDetail(sub) {
       <span>Trees:</span><span>${sub.trees ?? '—'} (alive: ${sub.alive ?? '—'} / ${sub.sample ?? '—'})</span>
       <span>Area:</span><span>${sub.areaHa ? sub.areaHa.toFixed(3) + ' ha' : '—'}</span>
       <span>Units:</span><span>${sub.units ?? 0} tCO₂e</span>
+      ${sub.methodology ? `<span>Method:</span><span>${esc(sub.methodology)}</span>` : ''}
+      ${sub.estimate?.model === 'allometric'
+        ? `<span>Basis:</span><span>measured biomass · ${sub.estimate.netMeanKgPerTree.toFixed(1)} kg CO₂e/tree net × ${sub.estimate.estAlive} living, −${Math.round((sub.estimate.conservativeness || 0) * 100)}%</span>` : ''}
     </div>
     ${flags.length ? `<div class="alert-box amber text-sm" style="margin-bottom:var(--s3)"><b>${flags.length} flag(s):</b><br>${flags.map(f => `· ${esc(f?.text ?? f)}`).join('<br>')}</div>` : ''}
     ${sub.decision ? `<div class="alert-box ${sub.decision.decision === 'approve' ? 'green' : 'red'} text-sm" style="margin-bottom:var(--s3)"><b>Decided: ${esc(sub.decision.decision)}</b> by ${esc(sub.decision.by || 'verifier')} · ${esc(fmtTime(sub.decision.ts))}${sub.decision.note ? `<br>"${esc(sub.decision.note)}"` : ''}</div>` : ''}
@@ -2538,6 +2574,8 @@ async function continueInit() {
   $('#farm-crop').innerHTML = Object.entries(C.CROPS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('');
   $('#in-crop').innerHTML = $('#farm-crop').innerHTML;
   $('#tr-species').innerHTML = SPECIES.map((x) => `<option>${x}</option>`).join('');
+  $('#tr-m-species').innerHTML = SPECIES.map((x) => `<option>${x}</option>`).join('');
+  renderSurveySample();
   $('#scout-type').innerHTML = Object.entries(TYPES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
   $('#heat-type').innerHTML = '<option value="all">All problems</option>' + Object.entries(TYPES).filter(([k]) => k !== 'healthy').map(([k, v]) => `<option>${v}</option>`).join('');
   $('#heat-type').addEventListener('change', renderHeat);
